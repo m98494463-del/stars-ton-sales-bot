@@ -4,6 +4,19 @@ const CODE_LENGTH = 10;
 export default {
   async fetch(request, env) {
     if (request.method === "GET") {
+      const url = new URL(request.url);
+      if (url.pathname === "/health") {
+        return new Response(JSON.stringify({
+          status: "ok",
+          d1Configured: Boolean(env.DB),
+          botTokenConfigured: Boolean(env.BOT_TOKEN),
+          webhookSecretConfigured: Boolean(env.WEBHOOK_SECRET && String(env.WEBHOOK_SECRET).trim()),
+          webhookSecretLength: env.WEBHOOK_SECRET ? String(env.WEBHOOK_SECRET).trim().length : 0,
+          adminsConfigured: Boolean(env.ADMIN_IDS && String(env.ADMIN_IDS).trim())
+        }), {
+          headers: { "content-type": "application/json; charset=utf-8" }
+        });
+      }
       return new Response("Stars/TON Telegram bot is running.", {
         headers: { "content-type": "text/plain; charset=utf-8" }
       });
@@ -12,8 +25,17 @@ export default {
       return new Response("Method not allowed", { status: 405 });
     }
 
-    const suppliedSecret = request.headers.get("X-Telegram-Bot-Api-Secret-Token");
-    if (!env.WEBHOOK_SECRET || suppliedSecret !== env.WEBHOOK_SECRET) {
+    const suppliedSecret = String(
+      request.headers.get("X-Telegram-Bot-Api-Secret-Token") || ""
+    ).trim();
+    const configuredSecret = String(env.WEBHOOK_SECRET || "").trim();
+    if (!configuredSecret || !suppliedSecret || suppliedSecret !== configuredSecret) {
+      console.error("Webhook authentication failed", {
+        configuredSecretPresent: Boolean(configuredSecret),
+        suppliedSecretPresent: Boolean(suppliedSecret),
+        configuredSecretLength: configuredSecret.length,
+        suppliedSecretLength: suppliedSecret.length
+      });
       return new Response("Unauthorized", { status: 401 });
     }
     if (!env.DB || !env.BOT_TOKEN || !env.ADMIN_IDS) {
