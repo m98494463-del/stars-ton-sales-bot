@@ -378,7 +378,7 @@ async function onMessage(message, env) {
   }
 
   // A 10-digit code is also accepted without entering tracking mode.
-  if (/^\d{10}$/.test(text) && (!session || session.state !== "recipient")) {
+  if (/^\d{10}$/.test(text) && !session) {
     return sendOrderStatus(env, chatId, userId, text);
   }
 
