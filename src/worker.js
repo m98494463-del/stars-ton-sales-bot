@@ -330,6 +330,24 @@ async function onMessage(message, env) {
   if (command === "/myid") {
     return send(env, chatId, "شناسه عددی تلگرام شما: " + userId);
   }
+  if (command === "/orders" || command === "/myorders") {
+    const result = await env.DB.prepare(
+      "SELECT code, product, quantity, amount, status FROM orders " +
+      "WHERE user_id=? ORDER BY created_at DESC LIMIT 5"
+    ).bind(userId).all();
+    const orders = result.results || [];
+    if (!orders.length) {
+      return send(env, chatId, "هنوز سفارشی برای شما ثبت نشده است.", menuKeyboard());
+    }
+    const lines = orders.map(function (order) {
+      return order.code + " — " + productTitle(order.product) +
+        " × " + order.quantity + " — " + order.amount +
+        " — " + statusTitle(order.status);
+    });
+    return send(env, chatId,
+      "آخرین سفارش‌های شما:\\n" + lines.join("\\n"),
+      menuKeyboard());
+  }
   if (command === "/admin") {
     if (!isAdmin(userId, env)) {
       return send(env, chatId, "شما دسترسی مدیریت ندارید.");
@@ -527,28 +545,50 @@ async function onCallback(query, env) {
         menuKeyboard());
     }
 
+    const claim = await env.DB.prepare(
+      "UPDATE sessions SET state='processing', updated_at=CURRENT_TIMESTAMP " +
+      "WHERE user_id=? AND state='confirm'"
+    ).bind(userId).run();
+    if (!claim.meta || claim.meta.changes !== 1) {
+      return send(env, chatId,
+        "درخواست ثبت این سفارش قبلاً دریافت شده است. کمی صبر کنید.",
+        menuKeyboard());
+    }
+
     const total = unitPrice * BigInt(session.quantity);
     const amount = formatAmount(total);
     let orderCode = null;
-    for (let attempt = 0; attempt < 12; attempt++) {
-      const candidate = await makeOrderCode();
-      try {
-        await env.DB.prepare(
-          "INSERT INTO orders(code,user_id,product,quantity,recipient,amount,status,created_at) " +
-          "VALUES(?,?,?,?,?,?, 'awaiting_receipt',CURRENT_TIMESTAMP)"
-        ).bind(candidate, userId, session.product, session.quantity,
-          session.recipient, amount).run();
-        orderCode = candidate;
-        break;
-      } catch (error) {
-        // Retry only for the extremely unlikely unique-code collision.
-        if (!String(error && error.message || "").toLowerCase().includes("unique")) throw error;
+    try {
+      for (let attempt = 0; attempt < 12; attempt++) {
+        const candidate = await makeOrderCode();
+        try {
+          await env.DB.prepare(
+            "INSERT INTO orders(code,user_id,product,quantity,recipient,amount,status,created_at) " +
+            "VALUES(?,?,?,?,?,?, 'awaiting_receipt',CURRENT_TIMESTAMP)"
+          ).bind(candidate, userId, session.product, session.quantity,
+            session.recipient, amount).run();
+          orderCode = candidate;
+          break;
+        } catch (error) {
+          // Retry only for the extremely unlikely unique-code collision.
+          if (!String(error && error.message || "").toLowerCase().includes("unique")) throw error;
+        }
       }
+    } catch (error) {
+      await env.DB.prepare(
+        "UPDATE sessions SET state='confirm', updated_at=CURRENT_TIMESTAMP " +
+        "WHERE user_id=? AND state='processing'"
+      ).bind(userId).run();
+      throw error;
     }
 
     if (!orderCode) {
+      await env.DB.prepare(
+        "UPDATE sessions SET state='confirm', updated_at=CURRENT_TIMESTAMP " +
+        "WHERE user_id=? AND state='processing'"
+      ).bind(userId).run();
       return send(env, chatId,
-        "فعلاً ساخت کد سفارش ممکن نشد. یک بار دیگر تلاش کنید.",
+        "فعلاً ساخت کد سفارش ممکن نشد. یک بار دیگر تأیید را بزنید.",
         menuKeyboard());
     }
 
