@@ -126,7 +126,7 @@ async function send(env, chatId, text, replyMarkup) {
   if (replyMarkup) body.reply_markup = replyMarkup;
   let active = null;
   try {
-    active = await env.DB.prepare("SELECT message_id FROM sessions WHERE user_id=?")
+    active = await env.DB.prepare("SELECT message_id FROM ui_messages WHERE user_id=?")
       .bind(String(chatId)).first();
   } catch (_) {}
   if (active && active.message_id) {
@@ -143,8 +143,10 @@ async function send(env, chatId, text, replyMarkup) {
     }
   }
   const result = await telegram(env, "sendMessage", body);
-  if (active) await env.DB.prepare("UPDATE sessions SET message_id=? WHERE user_id=?")
-    .bind(result.result.message_id, String(chatId)).run();
+  await env.DB.prepare(
+    "INSERT INTO ui_messages(user_id,message_id,updated_at) VALUES(?,?,CURRENT_TIMESTAMP) " +
+    "ON CONFLICT(user_id) DO UPDATE SET message_id=excluded.message_id, updated_at=CURRENT_TIMESTAMP"
+  ).bind(String(chatId), result.result.message_id).run();
   return result;
 }
 
@@ -382,7 +384,7 @@ async function onMessage(message, env) {
   if (command === "/track") {
     await setSession(env, userId, "tracking", null);
     return send(env, chatId,
-      "کد پیگیری ۱۰ رقمی سفارش را ارسال کنید.",
+      "کد پیگیری 10 رقمی سفارش را ارسال کنید.",
       navigationKeyboard());
   }
   if (command === "/myid") {
@@ -403,7 +405,7 @@ async function onMessage(message, env) {
         " — " + statusTitle(order.status);
     });
     return send(env, chatId,
-      "آخرین سفارش‌های شما:\\n" + lines.join("\\n"),
+      "آخرین سفارش‌های شما:\n" + lines.join("\n"),
       menuKeyboard());
   }
   if (command === "/admin") {
@@ -446,7 +448,7 @@ async function onMessage(message, env) {
   if (session && session.state === "tracking") {
     if (!/^\d{10}$/.test(text)) {
       return send(env, chatId,
-        "کد پیگیری باید دقیقاً ۱۰ رقم باشد. برای خروج، منوی اصلی را بزنید.",
+        "کد پیگیری باید دقیقاً 10 رقم باشد. برای خروج، منوی اصلی را بزنید.",
         navigationKeyboard());
     }
     await clearSession(env, userId);
@@ -487,7 +489,7 @@ async function onMessage(message, env) {
 
   if (session && session.state === "admin_payment_details") {
     if (!isAdmin(userId, env)) return send(env, chatId, "شما دسترسی مدیریت ندارید.");
-    if (text.length > 1000) return send(env, chatId, "اطلاعات پرداخت حداکثر ۱۰۰۰ نویسه باشد.");
+    if (text.length > 1000) return send(env, chatId, "اطلاعات پرداخت حداکثر 1000 نویسه باشد.");
     await setSetting(env, "payment_details", text);
     await clearSession(env, userId);
     return send(env, chatId, "اطلاعات پرداخت ذخیره شد.", adminKeyboard());
@@ -558,8 +560,10 @@ async function onCallback(query, env) {
   const data = String(query.data || "");
   if (!userId || chatId === null) return;
   if (query.message && query.message.message_id) {
-    await env.DB.prepare("UPDATE sessions SET message_id=? WHERE user_id=?")
-      .bind(query.message.message_id, userId).run();
+    await env.DB.prepare(
+      "INSERT INTO ui_messages(user_id,message_id,updated_at) VALUES(?,?,CURRENT_TIMESTAMP) " +
+      "ON CONFLICT(user_id) DO UPDATE SET message_id=excluded.message_id, updated_at=CURRENT_TIMESTAMP"
+    ).bind(userId, query.message.message_id).run();
   }
 
   if (data === "prices") {
@@ -588,7 +592,7 @@ async function onCallback(query, env) {
     const product = data.split(":")[1];
     await setSession(env, userId, "quantity", product);
     return send(env, chatId,
-      "خرید " + productTitle(product) + "\nتعداد موردنظر را به‌صورت عدد وارد کنید.",
+      progressBar(1) + "\nخرید " + productTitle(product) + "\nتعداد را از 0.25 تا 10000 وارد کنید (مضرب 0.25). مثال: 0.25 یا 12.5",
       navigationKeyboard());
   }
 
@@ -660,7 +664,7 @@ async function onCallback(query, env) {
 
     await clearSession(env, userId);
     return send(env, chatId,
-      "سفارش ثبت شد.\n" +
+      progressBar(4) + "\nسفارش ثبت شد.\n" +
       "محصول: " + productTitle(session.product) + "\n" +
       "تعداد: " + formatQuantity(session.quantity) + "\n" +
       "مبلغ: " + amount + " تومان" + "\n\n" +
@@ -705,7 +709,7 @@ async function onCallback(query, env) {
     }
     await setSession(env, userId, "admin_payment_details", null);
     return send(env, chatId,
-      "اطلاعات پرداخت را ارسال کنید (حداکثر ۱۰۰۰ نویسه).",
+      "اطلاعات پرداخت را ارسال کنید (حداکثر 1000 نویسه).",
       navigationKeyboard());
   }
 
@@ -723,8 +727,8 @@ async function onCallback(query, env) {
       await send(env, chatId,
         "کد: " + order.code + "\n" +
         "محصول: " + productTitle(order.product) + "\n" +
-        "تعداد: " + order.quantity + "\n" +
-        "مبلغ: " + order.amount,
+        "تعداد: " + formatQuantity(order.quantity_quarters) + "\n" +
+        "مبلغ: " + order.amount + " تومان",
         keyboard([[
           { text: "تأیید پرداخت", callback_data: "approve:" + order.code },
           { text: "رد پرداخت", callback_data: "reject:" + order.code }
