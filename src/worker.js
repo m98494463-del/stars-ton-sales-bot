@@ -135,8 +135,10 @@ function menuKeyboard() {
   return keyboard([
     [
       { text: "خرید استارز ⭐", callback_data: "buy:stars" },
-      { text: "خرید TON", callback_data: "buy:ton" }
+      { text: "خرید TON", callback_data: "buy:ton" },
+      { text: "خرید ترون TRX", callback_data: "buy:trx" }
     ],
+    [{ text: "لیست قیمت‌ها", callback_data: "prices" }],
     [{ text: "پیگیری سفارش", callback_data: "track" }]
   ]);
 }
@@ -231,7 +233,7 @@ function formatAmount(micros) {
 }
 
 function productTitle(product) {
-  return product === "stars" ? "استارز ⭐" : "TON";
+  return product === "stars" ? "استارز ⭐" : product === "trx" ? "ترون TRX" : "TON";
 }
 
 function statusTitle(status) {
@@ -303,7 +305,7 @@ async function handlePhoto(message, env, userId) {
       await telegram(env, "sendPhoto", {
         chat_id: adminId,
         photo: photo.file_id,
-        caption: "رسید سفارش " + order.code,
+        caption: "رسید واریزی — کد اختصاصی سفارش: " + order.code + "\nمشتری: " + userId + "\nکد فقط برای مدیران است؛ پیش از تحویل ارز تطبیق دهید.",
         reply_markup: keyboard([[
           { text: "تأیید پرداخت", callback_data: "approve:" + order.code },
           { text: "رد پرداخت", callback_data: "reject:" + order.code }
@@ -378,17 +380,17 @@ async function onMessage(message, env) {
     return send(env, chatId, "پنل مدیریت فروشگاه:", adminKeyboard());
   }
 
-  if (command === "/setstarsprice" || command === "/settonprice") {
+  if (command === "/setstarsprice" || command === "/settonprice" || command === "/settrxprice") {
     if (!isAdmin(userId, env)) return send(env, chatId, "شما دسترسی مدیریت ندارید.");
     const value = text.split(/\s+/).slice(1).join(" ");
     const micros = parsePrice(value);
     if (micros === null) {
       return send(env, chatId, "قیمت معتبر وارد کنید؛ نمونه: /setstarsprice 12.5");
     }
-    const key = command === "/setstarsprice" ? "stars_price" : "ton_price";
+    const key = command === "/setstarsprice" ? "stars_price" : command === "/settrxprice" ? "trx_price" : "ton_price";
     await setSetting(env, key, value);
     return send(env, chatId, "قیمت " +
-      (key === "stars_price" ? "استارز" : "TON") +
+      (key === "stars_price" ? "استارز" : key === "trx_price" ? "ترون TRX" : "TON") +
       " ثبت شد: " + value, adminKeyboard());
   }
   if (command === "/setpayment") {
@@ -431,6 +433,15 @@ async function onMessage(message, env) {
     return send(env, chatId, "قیمت استارز ذخیره شد: " + text, adminKeyboard());
   }
 
+  if (session && session.state === "admin_trx_price") {
+    if (!isAdmin(userId, env)) return send(env, chatId, "شما دسترسی مدیریت ندارید.");
+    const micros = parsePrice(text);
+    if (micros === null) return send(env, chatId, "قیمت معتبر وارد کنید؛ نمونه: 12.5");
+    await setSetting(env, "trx_price", text);
+    await clearSession(env, userId);
+    return send(env, chatId, "قیمت ترون TRX ذخیره شد: " + text, adminKeyboard());
+  }
+
   if (session && session.state === "admin_ton_price") {
     if (!isAdmin(userId, env)) return send(env, chatId, "شما دسترسی مدیریت ندارید.");
     const micros = parsePrice(text);
@@ -465,7 +476,7 @@ async function onMessage(message, env) {
     ).bind(quantity, userId).run();
     const prompt = session.product === "stars"
       ? "آیدی عددی یا نام کاربری تلگرامِ گیرنده استارز را ارسال کنید."
-      : "آدرس کیف پول TON گیرنده را ارسال کنید.";
+      : "آدرس کیف پول " + (session.product === "trx" ? "TRON (TRX)" : "TON") + " گیرنده را ارسال کنید.";
     return send(env, chatId, prompt, navigationKeyboard());
   }
 
@@ -518,6 +529,11 @@ async function onCallback(query, env) {
   const data = String(query.data || "");
   if (!userId || chatId === null) return;
 
+  if (data === "prices") {
+    const [stars, ton, trx] = await Promise.all([getSetting(env, "stars_price"), getSetting(env, "ton_price"), getSetting(env, "trx_price")]);
+    return send(env, chatId, "لیست قیمت فعلی:\n⭐ استارز: " + (stars || "تنظیم نشده") + "\nTON: " + (ton || "تنظیم نشده") + "\nTRX: " + (trx || "تنظیم نشده"), menuKeyboard());
+  }
+
   if (data === "menu") {
     await clearSession(env, userId);
     return showMenu(env, chatId, false);
@@ -535,7 +551,7 @@ async function onCallback(query, env) {
       navigationKeyboard());
   }
 
-  if (data === "buy:stars" || data === "buy:ton") {
+  if (data === "buy:stars" || data === "buy:ton" || data === "buy:trx") {
     const product = data.split(":")[1];
     await setSession(env, userId, "quantity", product);
     return send(env, chatId,
@@ -617,12 +633,11 @@ async function onCallback(query, env) {
     await clearSession(env, userId);
     return send(env, chatId,
       "سفارش ثبت شد.\n" +
-      "کد پیگیری: " + orderCode + "\n" +
+      ""
       "محصول: " + productTitle(session.product) + "\n" +
       "تعداد: " + session.quantity + "\n" +
       "مبلغ: " + amount + "\n\n" +
-      "اطلاعات پرداخت:\n" + paymentDetails + "\n\n" +
-      "پس از پرداخت، تصویر رسید را همین‌جا ارسال کنید.",
+      "فروشنده: رحیمی\nشماره کارت: 5054161707313676\nبه نام: رحیمی\n\nپس از واریز، فیش واریزی را ارسال کنید تا مدیران بررسی کنند.",
       menuKeyboard());
   }
 
@@ -633,6 +648,7 @@ async function onCallback(query, env) {
       keyboard([
         [{ text: "قیمت استارز", callback_data: "admin:setstars" }],
         [{ text: "قیمت TON", callback_data: "admin:setton" }],
+        [{ text: "قیمت ترون TRX", callback_data: "admin:settrx" }],
         [{ text: "اطلاعات پرداخت", callback_data: "admin:setpayment" }],
         [{ text: "بازگشت به پنل مدیریت", callback_data: "admin:home" }]
       ]));
@@ -643,7 +659,7 @@ async function onCallback(query, env) {
     return send(env, chatId, "پنل مدیریت فروشگاه:", adminKeyboard());
   }
 
-  if (data === "admin:setstars" || data === "admin:setton" ||
+  if (data === "admin:setstars" || data === "admin:setton" || data === "admin:settrx" ||
       data === "admin:setpayment") {
     if (!isAdmin(userId, env)) return send(env, chatId, "دسترسی مدیریت ندارید.");
     if (data === "admin:setstars") {
@@ -654,9 +670,11 @@ async function onCallback(query, env) {
     }
     if (data === "admin:setton") {
       await setSession(env, userId, "admin_ton_price", null);
-      return send(env, chatId,
-        "قیمت هر واحد TON را وارد کنید. نمونه: 85",
-        navigationKeyboard());
+      return send(env, chatId, "قیمت هر واحد TON را وارد کنید. نمونه: 85", navigationKeyboard());
+    }
+    if (data === "admin:settrx") {
+      await setSession(env, userId, "admin_trx_price", null);
+      return send(env, chatId, "قیمت هر واحد ترون TRX را وارد کنید. نمونه: 85", navigationKeyboard());
     }
     await setSession(env, userId, "admin_payment_details", null);
     return send(env, chatId,
