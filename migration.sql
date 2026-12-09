@@ -13,3 +13,5 @@ ALTER TABLE orders ADD COLUMN quantity_quarters INTEGER;
 CREATE TABLE IF NOT EXISTS ui_messages (
  user_id TEXT PRIMARY KEY, message_id INTEGER NOT NULL, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+ALTER TABLE sessions ADD COLUMN quoted_amount TEXT;
