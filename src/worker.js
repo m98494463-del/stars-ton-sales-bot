@@ -133,7 +133,7 @@ async function send(env, chatId, text, replyMarkup) {
     try {
       return await telegram(env, "editMessageText", {
         chat_id: chatId, message_id: active.message_id, text: String(text),
-        ...(replyMarkup ? { reply_markup: replyMarkup } : {})
+        reply_markup: replyMarkup || keyboard([])
       });
     } catch (error) {
       if (String(error && error.message || "").includes("message is not modified")) {
@@ -271,6 +271,11 @@ function formatAmount(micros) {
   const whole = micros / 1000000n;
   const fraction = String(micros % 1000000n).padStart(6, "0").replace(/0+$/, "");
   return fraction ? String(whole) + "." + fraction : String(whole);
+}
+function calculateTotalToman(unitPriceMicros, quantityQuarters) {
+  // Prices are stored as millionths; quantities are stored as quarter-units.
+  // Bank-transfer totals are rounded half-up to a whole toman.
+  return (unitPriceMicros * BigInt(quantityQuarters) + 2000000n) / 4000000n;
 }
 
 function productTitle(product) {
@@ -516,12 +521,21 @@ async function onMessage(message, env) {
       return send(env, chatId, "اطلاعات گیرنده معتبر نیست. متن ۴ تا ۱۲۰ نویسه‌ای ارسال کنید.",
         navigationKeyboard());
     }
+    const unitPrice = parsePrice(await getSetting(env, session.product + "_price"));
+    if (unitPrice === null) {
+      return send(env, chatId, "قیمت این محصول هنوز توسط مدیر تنظیم نشده است.", navigationKeyboard());
+    }
+    const previewAmount = String(calculateTotalToman(unitPrice, session.quantity));
     await env.DB.prepare(
       "UPDATE sessions SET state='confirm', recipient=?, updated_at=CURRENT_TIMESTAMP WHERE user_id=?"
     ).bind(text, userId).run();
 
     return send(env, chatId,
-      progressBar(3) + "\nگیرنده: " + text + "\nبرای ثبت سفارش، تأیید را بزنید.",
+      progressBar(3) + "\nمحصول: " + productTitle(session.product) +
+      "\nتعداد: " + formatQuantity(session.quantity) +
+      "\nگیرنده: " + text +
+      "\nمبلغ نهایی: " + previewAmount + " تومان" +
+      "\nبرای ثبت سفارش، تأیید را بزنید.",
       keyboard([
         [{ text: "تأیید و ثبت سفارش", callback_data: "confirm" }],
         [{ text: "بازگشت به منو", callback_data: "menu" }],
@@ -605,6 +619,15 @@ async function onCallback(query, env) {
         menuKeyboard());
     }
 
+    const pending = await env.DB.prepare(
+      "SELECT code FROM orders WHERE user_id=? AND status='awaiting_receipt' LIMIT 1"
+    ).bind(userId).first();
+    if (pending) {
+      return send(env, chatId,
+        "شما سفارش " + pending.code + " را در انتظار ارسال رسید دارید. ابتدا رسید همان سفارش را ارسال کنید.",
+        menuKeyboard());
+    }
+
     const unitPriceText = await getSetting(env, session.product + "_price");
     const unitPrice = parsePrice(unitPriceText);
     const paymentDetails = await getSetting(env, "payment_details");
@@ -625,8 +648,7 @@ async function onCallback(query, env) {
         menuKeyboard());
     }
 
-    const total = (unitPrice * BigInt(session.quantity) + 2n) / 4n;
-    const amount = formatAmount(total);
+    const amount = String(calculateTotalToman(unitPrice, session.quantity));
     let orderCode = null;
     try {
       for (let attempt = 0; attempt < 12; attempt++) {
@@ -724,15 +746,17 @@ async function onCallback(query, env) {
       return send(env, chatId, "سفارشی در انتظار بررسی نیست.", adminKeyboard());
     }
     for (const order of rows) {
-      await send(env, chatId,
-        "کد: " + order.code + "\n" +
-        "محصول: " + productTitle(order.product) + "\n" +
-        "تعداد: " + formatQuantity(order.quantity_quarters) + "\n" +
-        "مبلغ: " + order.amount + " تومان",
-        keyboard([[
+      await telegram(env, "sendMessage", {
+        chat_id: chatId,
+        text: "کد: " + order.code + "\n" +
+          "محصول: " + productTitle(order.product) + "\n" +
+          "تعداد: " + formatQuantity(order.quantity_quarters) + "\n" +
+          "مبلغ: " + order.amount + " تومان",
+        reply_markup: keyboard([[
           { text: "تأیید پرداخت", callback_data: "approve:" + order.code },
           { text: "رد پرداخت", callback_data: "reject:" + order.code }
-        ]]));
+        ]])
+      });
     }
     return;
   }
