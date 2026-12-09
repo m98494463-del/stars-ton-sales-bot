@@ -207,16 +207,16 @@ async function setSetting(env, key, value) {
 
 async function getSession(env, userId) {
   return env.DB.prepare(
-    "SELECT state, product, quantity, recipient, message_id FROM sessions WHERE user_id=?"
+    "SELECT state, product, quantity, recipient, message_id, quoted_amount FROM sessions WHERE user_id=?"
   ).bind(String(userId)).first();
 }
 
 async function setSession(env, userId, state, product) {
   await env.DB.prepare(
-    "INSERT INTO sessions(user_id,state,product,quantity,recipient,message_id,updated_at) " +
-    "VALUES(?,?,?,NULL,NULL,NULL,CURRENT_TIMESTAMP) " +
+    "INSERT INTO sessions(user_id,state,product,quantity,recipient,message_id,quoted_amount,updated_at) " +
+    "VALUES(?,?,?,NULL,NULL,NULL,NULL,CURRENT_TIMESTAMP) " +
     "ON CONFLICT(user_id) DO UPDATE SET state=excluded.state, product=excluded.product, " +
-    "quantity=NULL, recipient=NULL, updated_at=CURRENT_TIMESTAMP"
+    "quantity=NULL, recipient=NULL, quoted_amount=NULL, updated_at=CURRENT_TIMESTAMP"
   ).bind(String(userId), state, product || null).run();
 }
 
@@ -274,9 +274,10 @@ function formatAmount(micros) {
 }
 function calculateTotalToman(unitPriceMicros, quantityQuarters) {
   // Prices are stored as millionths; quantities are stored as quarter-units.
-  // Round up to a whole toman so no valid order is charged zero.
+  // Round half-up to a whole toman, with a minimum charge of 1 toman.
   const numerator = unitPriceMicros * BigInt(quantityQuarters);
-  return (numerator + 3999999n) / 4000000n;
+  const rounded = (numerator + 2000000n) / 4000000n;
+  return rounded > 0n ? rounded : 1n;
 }
 
 function productTitle(product) {
@@ -528,8 +529,8 @@ async function onMessage(message, env) {
     }
     const previewAmount = String(calculateTotalToman(unitPrice, session.quantity));
     await env.DB.prepare(
-      "UPDATE sessions SET state='confirm', recipient=?, updated_at=CURRENT_TIMESTAMP WHERE user_id=?"
-    ).bind(text, userId).run();
+      "UPDATE sessions SET state='confirm', recipient=?, quoted_amount=?, updated_at=CURRENT_TIMESTAMP WHERE user_id=?"
+    ).bind(text, previewAmount, userId).run();
 
     return send(env, chatId,
       progressBar(3) + "\nمحصول: " + productTitle(session.product) +
@@ -649,7 +650,9 @@ async function onCallback(query, env) {
         menuKeyboard());
     }
 
-    const amount = String(calculateTotalToman(unitPrice, session.quantity));
+    const amount = /^\d+$/.test(String(session.quoted_amount || ""))
+      ? String(session.quoted_amount)
+      : String(calculateTotalToman(unitPrice, session.quantity));
     let orderCode = null;
     try {
       for (let attempt = 0; attempt < 12; attempt++) {
