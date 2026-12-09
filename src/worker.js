@@ -326,6 +326,22 @@ async function lookupOrder(env, userId, code) {
   ).bind(code, String(userId)).first();
 }
 
+async function sendMyOrders(env, chatId, userId) {
+  const result = await env.DB.prepare(
+    "SELECT product,COALESCE(quantity_quarters, quantity * 4) AS quantity_quarters,amount,status " +
+    "FROM orders WHERE user_id=? ORDER BY created_at DESC LIMIT 5"
+  ).bind(String(userId)).all();
+  const orders = result.results || [];
+  if (!orders.length) {
+    return send(env, chatId, "هنوز سفارشی برای شما ثبت نشده است.", menuKeyboard());
+  }
+  const lines = orders.map(function (order) {
+    return productTitle(order.product) + " × " + formatQuantity(order.quantity_quarters) +
+      " — " + order.amount + " تومان — " + statusTitle(order.status);
+  });
+  return send(env, chatId, "آخرین سفارش‌های شما:\n" + lines.join("\n"), menuKeyboard());
+}
+
 async function sendOrderStatus(env, chatId, userId, code) {
   const order = await lookupOrder(env, userId, code);
   if (!order) {
@@ -420,31 +436,14 @@ async function onMessage(message, env) {
     return showMenu(env, chatId, false);
   }
   if (command === "/track") {
-    await setSession(env, userId, "tracking", null);
-    return send(env, chatId,
-      "کد پیگیری 10 رقمی سفارش را ارسال کنید.",
-      navigationKeyboard());
+    await clearSession(env, userId);
+    return sendMyOrders(env, chatId, userId);
   }
   if (command === "/myid") {
     return send(env, chatId, "شناسه عددی تلگرام شما: " + userId);
   }
   if (command === "/orders" || command === "/myorders") {
-    const result = await env.DB.prepare(
-      "SELECT code, product, COALESCE(quantity_quarters, quantity * 4) AS quantity_quarters, amount, status FROM orders " +
-      "WHERE user_id=? ORDER BY created_at DESC LIMIT 5"
-    ).bind(userId).all();
-    const orders = result.results || [];
-    if (!orders.length) {
-      return send(env, chatId, "هنوز سفارشی برای شما ثبت نشده است.", menuKeyboard());
-    }
-    const lines = orders.map(function (order) {
-      return productTitle(order.product) +
-        " × " + formatQuantity(order.quantity_quarters) + " — " + order.amount + " تومان" +
-        " — " + statusTitle(order.status);
-    });
-    return send(env, chatId,
-      "آخرین سفارش‌های شما:\n" + lines.join("\n"),
-      menuKeyboard());
+    return sendMyOrders(env, chatId, userId);
   }
   if (command === "/admin") {
     if (!isAdmin(userId, env)) {
@@ -629,10 +628,8 @@ async function onCallback(query, env) {
   }
 
   if (data === "track") {
-    await setSession(env, userId, "tracking", null);
-    return send(env, chatId,
-      "کد پیگیری 10 رقمی سفارش را ارسال کنید.\nبرای انتخاب گزینه‌ای دیگر، منوی اصلی را بزنید.",
-      navigationKeyboard());
+    await clearSession(env, userId);
+    return sendMyOrders(env, chatId, userId);
   }
 
   if (data === "buy:stars" || data === "buy:ton" || data === "buy:trx") {
