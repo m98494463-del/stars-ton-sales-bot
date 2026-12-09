@@ -274,8 +274,9 @@ function formatAmount(micros) {
 }
 function calculateTotalToman(unitPriceMicros, quantityQuarters) {
   // Prices are stored as millionths; quantities are stored as quarter-units.
-  // Bank-transfer totals are rounded half-up to a whole toman.
-  return (unitPriceMicros * BigInt(quantityQuarters) + 2000000n) / 4000000n;
+  // Round up to a whole toman so no valid order is charged zero.
+  const numerator = unitPriceMicros * BigInt(quantityQuarters);
+  return (numerator + 3999999n) / 4000000n;
 }
 
 function productTitle(product) {
@@ -426,13 +427,13 @@ async function onMessage(message, env) {
     const value = text.split(/\s+/).slice(1).join(" ");
     const micros = parsePrice(value);
     if (micros === null) {
-      return send(env, chatId, "قیمت معتبر وارد کنید؛ نمونه: /setstarsprice 12.5");
+      return send(env, chatId, "قیمت معتبر را به تومان وارد کنید؛ نمونه: /setstarsprice 12500");
     }
     const key = command === "/setstarsprice" ? "stars_price" : command === "/settrxprice" ? "trx_price" : "ton_price";
     await setSetting(env, key, value);
     return send(env, chatId, "قیمت " +
       (key === "stars_price" ? "استارز" : key === "trx_price" ? "ترون TRX" : "TON") +
-      " ثبت شد: " + value, adminKeyboard());
+      " ثبت شد: " + value + " تومان", adminKeyboard());
   }
   if (command === "/setpayment") {
     if (!isAdmin(userId, env)) return send(env, chatId, "شما دسترسی مدیریت ندارید.");
@@ -518,7 +519,7 @@ async function onMessage(message, env) {
 
   if (session && session.state === "recipient") {
     if (text.length < 4 || text.length > 120 || /[\r\n]/.test(text)) {
-      return send(env, chatId, "اطلاعات گیرنده معتبر نیست. متن ۴ تا ۱۲۰ نویسه‌ای ارسال کنید.",
+      return send(env, chatId, "اطلاعات گیرنده معتبر نیست. متن 4 تا 120 نویسه‌ای ارسال کنید.",
         navigationKeyboard());
     }
     const unitPrice = parsePrice(await getSetting(env, session.product + "_price"));
@@ -582,7 +583,7 @@ async function onCallback(query, env) {
 
   if (data === "prices") {
     const [stars, ton, trx] = await Promise.all([getSetting(env, "stars_price"), getSetting(env, "ton_price"), getSetting(env, "trx_price")]);
-    return send(env, chatId, "لیست قیمت فعلی:\n⭐ استارز: " + (stars || "تنظیم نشده") + "\nTON: " + (ton || "تنظیم نشده") + "\nTRX: " + (trx || "تنظیم نشده"), menuKeyboard());
+    return send(env, chatId, "لیست قیمت فعلی (تومان):\n⭐ استارز: " + (stars || "تنظیم نشده") + "\nTON: " + (ton || "تنظیم نشده") + "\nTRX: " + (trx || "تنظیم نشده"), menuKeyboard());
   }
 
   if (data === "menu") {
@@ -598,7 +599,7 @@ async function onCallback(query, env) {
   if (data === "track") {
     await setSession(env, userId, "tracking", null);
     return send(env, chatId,
-      "کد پیگیری ۱۰ رقمی سفارش را ارسال کنید.\nبرای انتخاب گزینه‌ای دیگر، منوی اصلی را بزنید.",
+      "کد پیگیری 10 رقمی سفارش را ارسال کنید.\nبرای انتخاب گزینه‌ای دیگر، منوی اصلی را بزنید.",
       navigationKeyboard());
   }
 
@@ -718,16 +719,16 @@ async function onCallback(query, env) {
     if (data === "admin:setstars") {
       await setSession(env, userId, "admin_stars_price", null);
       return send(env, chatId,
-        "قیمت هر واحد استارز را وارد کنید. نمونه: 12.5",
+        "قیمت هر واحد استارز را به تومان وارد کنید. نمونه: 12.5",
         navigationKeyboard());
     }
     if (data === "admin:setton") {
       await setSession(env, userId, "admin_ton_price", null);
-      return send(env, chatId, "قیمت هر واحد TON را وارد کنید. نمونه: 85", navigationKeyboard());
+      return send(env, chatId, "قیمت هر واحد TON را به تومان وارد کنید. نمونه: 85", navigationKeyboard());
     }
     if (data === "admin:settrx") {
       await setSession(env, userId, "admin_trx_price", null);
-      return send(env, chatId, "قیمت هر واحد ترون TRX را وارد کنید. نمونه: 85", navigationKeyboard());
+      return send(env, chatId, "قیمت هر واحد ترون TRX را به تومان وارد کنید. نمونه: 85", navigationKeyboard());
     }
     await setSession(env, userId, "admin_payment_details", null);
     return send(env, chatId,
