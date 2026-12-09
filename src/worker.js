@@ -334,7 +334,7 @@ async function sendOrderStatus(env, chatId, userId, code) {
   return send(
     env,
     chatId,
-    "وضعیت سفارش " + order.code + "\n" +
+    "وضعیت سفارش شما:\n" +
       "محصول: " + productTitle(order.product) + "\n" +
       "تعداد: " + formatQuantity(order.quantity_quarters) + "\n" +
       "مبلغ: " + order.amount + " تومان" + "\n" +
@@ -432,7 +432,7 @@ async function onMessage(message, env) {
       return send(env, chatId, "هنوز سفارشی برای شما ثبت نشده است.", menuKeyboard());
     }
     const lines = orders.map(function (order) {
-      return order.code + " — " + productTitle(order.product) +
+      return productTitle(order.product) +
         " × " + formatQuantity(order.quantity_quarters) + " — " + order.amount + " تومان" +
         " — " + statusTitle(order.status);
     });
@@ -665,7 +665,7 @@ async function onCallback(query, env) {
     ).bind(userId).first();
     if (pending) {
       return send(env, chatId,
-        "شما سفارش " + pending.code + " را در انتظار ارسال رسید دارید. ابتدا رسید همان سفارش را ارسال کنید.",
+        "شما یک سفارش در انتظار ارسال رسید دارید. ابتدا رسید همان سفارش را ارسال کنید.",
         menuKeyboard());
     }
 
@@ -841,7 +841,7 @@ async function onCallback(query, env) {
     if (order) {
       try {
         await send(env, order.user_id,
-          "وضعیت سفارش " + code + ": " + statusTitle(status) + ".",
+          "وضعیت سفارش شما: " + statusTitle(status) + ".",
           menuKeyboard());
       } catch (error) {
         console.error("Could not notify customer about order status");
