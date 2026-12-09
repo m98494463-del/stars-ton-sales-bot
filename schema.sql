@@ -1,6 +1,6 @@
 CREATE TABLE IF NOT EXISTS sessions (
  user_id TEXT PRIMARY KEY, state TEXT NOT NULL, product TEXT, quantity INTEGER,
- recipient TEXT, message_id INTEGER, updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+ recipient TEXT, message_id INTEGER, quoted_amount TEXT, updated_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 CREATE TABLE IF NOT EXISTS orders (
  code TEXT PRIMARY KEY, user_id TEXT NOT NULL, product TEXT NOT NULL,
