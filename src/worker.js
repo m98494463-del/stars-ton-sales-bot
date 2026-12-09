@@ -6,13 +6,30 @@ export default {
     if (request.method === "GET") {
       const url = new URL(request.url);
       if (url.pathname === "/health") {
+        let schemaReady = false;
+        if (env.DB) {
+          try {
+            await env.DB.prepare("SELECT message_id,quoted_amount FROM sessions LIMIT 0").all();
+            await env.DB.prepare("SELECT quantity_quarters FROM orders LIMIT 0").all();
+            await env.DB.prepare("SELECT user_id,message_id FROM ui_messages LIMIT 0").all();
+            schemaReady = true;
+          } catch (error) {
+            console.error("D1 schema check failed");
+          }
+        }
+        const botTokenConfigured = Boolean(env.BOT_TOKEN);
+        const webhookSecretConfigured = Boolean(env.WEBHOOK_SECRET && String(env.WEBHOOK_SECRET).trim());
+        const adminsConfigured = adminIds(env).length > 0;
+        const d1Configured = Boolean(env.DB);
+        const ready = d1Configured && schemaReady && botTokenConfigured &&
+          webhookSecretConfigured && adminsConfigured;
         return new Response(JSON.stringify({
-          status: "ok",
-          d1Configured: Boolean(env.DB),
-          botTokenConfigured: Boolean(env.BOT_TOKEN),
-          webhookSecretConfigured: Boolean(env.WEBHOOK_SECRET && String(env.WEBHOOK_SECRET).trim()),
-          webhookSecretLength: env.WEBHOOK_SECRET ? String(env.WEBHOOK_SECRET).trim().length : 0,
-          adminsConfigured: Boolean(env.ADMIN_IDS && String(env.ADMIN_IDS).trim())
+          status: ready ? "ok" : "degraded",
+          d1Configured,
+          schemaReady,
+          botTokenConfigured,
+          webhookSecretConfigured,
+          adminsConfigured
         }), {
           headers: { "content-type": "application/json; charset=utf-8" }
         });
