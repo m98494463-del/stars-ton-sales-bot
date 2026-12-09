@@ -469,10 +469,10 @@ async function onMessage(message, env) {
   if (session && session.state === "admin_stars_price") {
     if (!isAdmin(userId, env)) return send(env, chatId, "شما دسترسی مدیریت ندارید.");
     const micros = parsePrice(text);
-    if (micros === null) return send(env, chatId, "قیمت معتبر وارد کنید؛ نمونه: 12.5");
+    if (micros === null) return send(env, chatId, "قیمت معتبر را به تومان وارد کنید؛ نمونه: 12500");
     await setSetting(env, "stars_price", text);
     await clearSession(env, userId);
-    return send(env, chatId, "قیمت استارز ذخیره شد: " + text, adminKeyboard());
+    return send(env, chatId, "قیمت استارز ذخیره شد: " + text + " تومان", adminKeyboard());
   }
 
   if (session && session.state === "admin_trx_price") {
@@ -481,7 +481,7 @@ async function onMessage(message, env) {
     if (micros === null) return send(env, chatId, "قیمت معتبر وارد کنید؛ نمونه: 12.5");
     await setSetting(env, "trx_price", text);
     await clearSession(env, userId);
-    return send(env, chatId, "قیمت ترون TRX ذخیره شد: " + text, adminKeyboard());
+    return send(env, chatId, "قیمت ترون TRX ذخیره شد: " + text + " تومان", adminKeyboard());
   }
 
   if (session && session.state === "admin_ton_price") {
@@ -490,7 +490,7 @@ async function onMessage(message, env) {
     if (micros === null) return send(env, chatId, "قیمت معتبر وارد کنید؛ نمونه: 12.5");
     await setSetting(env, "ton_price", text);
     await clearSession(env, userId);
-    return send(env, chatId, "قیمت TON ذخیره شد: " + text, adminKeyboard());
+    return send(env, chatId, "قیمت TON ذخیره شد: " + text + " تومان", adminKeyboard());
   }
 
   if (session && session.state === "admin_payment_details") {
