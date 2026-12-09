@@ -1,4 +1,4 @@
-const MAX_QUANTITY = 1000000;
+const MAX_QUANTITY_QUARTERS = 40000;
 const CODE_LENGTH = 10;
 
 export default {
@@ -124,7 +124,28 @@ async function telegram(env, method, body) {
 async function send(env, chatId, text, replyMarkup) {
   const body = { chat_id: chatId, text: String(text) };
   if (replyMarkup) body.reply_markup = replyMarkup;
-  return telegram(env, "sendMessage", body);
+  let active = null;
+  try {
+    active = await env.DB.prepare("SELECT message_id FROM sessions WHERE user_id=?")
+      .bind(String(chatId)).first();
+  } catch (_) {}
+  if (active && active.message_id) {
+    try {
+      return await telegram(env, "editMessageText", {
+        chat_id: chatId, message_id: active.message_id, text: String(text),
+        ...(replyMarkup ? { reply_markup: replyMarkup } : {})
+      });
+    } catch (error) {
+      if (String(error && error.message || "").includes("message is not modified")) {
+        return { ok: true, result: { message_id: active.message_id } };
+      }
+      console.error("Could not edit active message; sending a replacement");
+    }
+  }
+  const result = await telegram(env, "sendMessage", body);
+  if (active) await env.DB.prepare("UPDATE sessions SET message_id=? WHERE user_id=?")
+    .bind(result.result.message_id, String(chatId)).run();
+  return result;
 }
 
 function keyboard(rows) {
@@ -184,14 +205,14 @@ async function setSetting(env, key, value) {
 
 async function getSession(env, userId) {
   return env.DB.prepare(
-    "SELECT state, product, quantity, recipient FROM sessions WHERE user_id=?"
+    "SELECT state, product, quantity, recipient, message_id FROM sessions WHERE user_id=?"
   ).bind(String(userId)).first();
 }
 
 async function setSession(env, userId, state, product) {
   await env.DB.prepare(
-    "INSERT INTO sessions(user_id,state,product,quantity,recipient,updated_at) " +
-    "VALUES(?,?,?,NULL,NULL,CURRENT_TIMESTAMP) " +
+    "INSERT INTO sessions(user_id,state,product,quantity,recipient,message_id,updated_at) " +
+    "VALUES(?,?,?,NULL,NULL,NULL,CURRENT_TIMESTAMP) " +
     "ON CONFLICT(user_id) DO UPDATE SET state=excluded.state, product=excluded.product, " +
     "quantity=NULL, recipient=NULL, updated_at=CURRENT_TIMESTAMP"
   ).bind(String(userId), state, product || null).run();
@@ -216,6 +237,24 @@ function parseCommand(text) {
   return first.split("@", 1)[0].toLowerCase();
 }
 
+function parseQuantityQuarters(value) {
+  const text = normalizeDigits(value).trim().replace(/[,٫]/g, ".");
+  if (!/^\d+(?:\.\d{1,2})?$/.test(text)) return null;
+  const [whole, fraction = ""] = text.split(".");
+  const hundredths = Number(whole) * 100 + Number(fraction.padEnd(2, "0"));
+  if (!Number.isSafeInteger(hundredths) || hundredths < 25 || hundredths > 1000000 || hundredths % 25 !== 0) return null;
+  return hundredths / 25;
+}
+function formatQuantity(quarters) {
+  const whole = Math.floor(Number(quarters) / 4);
+  const remainder = Number(quarters) % 4;
+  return remainder ? String(whole) + "." + (remainder === 1 ? "25" : remainder === 2 ? "5" : "75") : String(whole);
+}
+function progressBar(stage) {
+  const stages = ["انتخاب محصول", "تعداد", "گیرنده", "تأیید", "پرداخت"];
+  const index = Math.max(0, Math.min(4, stage));
+  return "[" + "■".repeat(index + 1) + "□".repeat(4 - index) + "] " + (index + 1) + "/5 — " + stages[index];
+}
 function parsePrice(value) {
   const text = String(value || "").trim();
   if (!/^\d+(?:\.\d{1,6})?$/.test(text)) return null;
@@ -248,7 +287,7 @@ function statusTitle(status) {
 
 async function lookupOrder(env, userId, code) {
   return env.DB.prepare(
-    "SELECT code, product, quantity, recipient, amount, status, created_at " +
+    "SELECT code, product, COALESCE(quantity_quarters, quantity * 4) AS quantity_quarters, recipient, amount, status, created_at " +
     "FROM orders WHERE code=? AND user_id=?"
   ).bind(code, String(userId)).first();
 }
@@ -263,8 +302,8 @@ async function sendOrderStatus(env, chatId, userId, code) {
     chatId,
     "وضعیت سفارش " + order.code + "\n" +
       "محصول: " + productTitle(order.product) + "\n" +
-      "تعداد: " + order.quantity + "\n" +
-      "مبلغ: " + order.amount + "\n" +
+      "تعداد: " + formatQuantity(order.quantity_quarters) + "\n" +
+      "مبلغ: " + order.amount + " تومان" + "\n" +
       "وضعیت: " + statusTitle(order.status),
     menuKeyboard()
   );
@@ -351,7 +390,7 @@ async function onMessage(message, env) {
   }
   if (command === "/orders" || command === "/myorders") {
     const result = await env.DB.prepare(
-      "SELECT code, product, quantity, amount, status FROM orders " +
+      "SELECT code, product, COALESCE(quantity_quarters, quantity * 4) AS quantity_quarters, amount, status FROM orders " +
       "WHERE user_id=? ORDER BY created_at DESC LIMIT 5"
     ).bind(userId).all();
     const orders = result.results || [];
@@ -360,7 +399,7 @@ async function onMessage(message, env) {
     }
     const lines = orders.map(function (order) {
       return order.code + " — " + productTitle(order.product) +
-        " × " + order.quantity + " — " + order.amount +
+        " × " + formatQuantity(order.quantity_quarters) + " — " + order.amount + " تومان" +
         " — " + statusTitle(order.status);
     });
     return send(env, chatId,
@@ -455,23 +494,18 @@ async function onMessage(message, env) {
   }
 
   if (session && session.state === "quantity") {
-    if (!/^\d+$/.test(text)) {
+    const quantity = parseQuantityQuarters(text);
+    if (quantity === null || quantity > MAX_QUANTITY_QUARTERS) {
       return send(env, chatId,
-        "لطفاً تعداد را فقط به‌صورت عدد صحیح وارد کنید (۱ تا ۱٬۰۰۰٬۰۰۰).",
-        navigationKeyboard());
-    }
-    const quantity = Number(text);
-    if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > MAX_QUANTITY) {
-      return send(env, chatId,
-        "تعداد باید بین ۱ تا ۱٬۰۰۰٬۰۰۰ باشد.",
+        "تعداد باید بین 0.25 تا 10000 و مضرب 0.25 باشد. مثال: 2.25",
         navigationKeyboard());
     }
     await env.DB.prepare(
       "UPDATE sessions SET state='recipient', quantity=?, updated_at=CURRENT_TIMESTAMP WHERE user_id=?"
     ).bind(quantity, userId).run();
-    const prompt = session.product === "stars"
+    const prompt = progressBar(2) + "\n" + (session.product === "stars"
       ? "آیدی عددی یا نام کاربری تلگرامِ گیرنده استارز را ارسال کنید."
-      : "آدرس کیف پول " + (session.product === "trx" ? "TRON (TRX)" : "TON") + " گیرنده را ارسال کنید.";
+      : "آدرس کیف پول " + (session.product === "trx" ? "TRON (TRX)" : "TON") + " گیرنده را ارسال کنید.");
     return send(env, chatId, prompt, navigationKeyboard());
   }
 
@@ -485,7 +519,7 @@ async function onMessage(message, env) {
     ).bind(text, userId).run();
 
     return send(env, chatId,
-      "گیرنده: " + text + "\nبرای ثبت سفارش، تأیید را بزنید.",
+      progressBar(3) + "\nگیرنده: " + text + "\nبرای ثبت سفارش، تأیید را بزنید.",
       keyboard([
         [{ text: "تأیید و ثبت سفارش", callback_data: "confirm" }],
         [{ text: "بازگشت به منو", callback_data: "menu" }],
@@ -523,6 +557,10 @@ async function onCallback(query, env) {
   const chatId = query.message && query.message.chat ? query.message.chat.id : null;
   const data = String(query.data || "");
   if (!userId || chatId === null) return;
+  if (query.message && query.message.message_id) {
+    await env.DB.prepare("UPDATE sessions SET message_id=? WHERE user_id=?")
+      .bind(query.message.message_id, userId).run();
+  }
 
   if (data === "prices") {
     const [stars, ton, trx] = await Promise.all([getSetting(env, "stars_price"), getSetting(env, "ton_price"), getSetting(env, "trx_price")]);
@@ -583,7 +621,7 @@ async function onCallback(query, env) {
         menuKeyboard());
     }
 
-    const total = unitPrice * BigInt(session.quantity);
+    const total = (unitPrice * BigInt(session.quantity) + 2n) / 4n;
     const amount = formatAmount(total);
     let orderCode = null;
     try {
@@ -591,9 +629,9 @@ async function onCallback(query, env) {
         const candidate = await makeOrderCode();
         try {
           await env.DB.prepare(
-            "INSERT INTO orders(code,user_id,product,quantity,recipient,amount,status,created_at) " +
-            "VALUES(?,?,?,?,?,?, 'awaiting_receipt',CURRENT_TIMESTAMP)"
-          ).bind(candidate, userId, session.product, session.quantity,
+            "INSERT INTO orders(code,user_id,product,quantity,quantity_quarters,recipient,amount,status,created_at) " +
+            "VALUES(?,?,?,?,?,?,?, 'awaiting_receipt',CURRENT_TIMESTAMP)"
+          ).bind(candidate, userId, session.product, Math.ceil(session.quantity / 4), session.quantity,
             session.recipient, amount).run();
           orderCode = candidate;
           break;
@@ -624,9 +662,9 @@ async function onCallback(query, env) {
     return send(env, chatId,
       "سفارش ثبت شد.\n" +
       "محصول: " + productTitle(session.product) + "\n" +
-      "تعداد: " + session.quantity + "\n" +
-      "مبلغ: " + amount + "\n\n" +
-      "فروشنده: رحیمی\nشماره کارت: 5054161707313676\nبه نام: رحیمی\n\nپس از واریز، فیش واریزی را ارسال کنید تا مدیران بررسی کنند.",
+      "تعداد: " + formatQuantity(session.quantity) + "\n" +
+      "مبلغ: " + amount + " تومان" + "\n\n" +
+      "اطلاعات پرداخت:\n" + (paymentDetails || "اطلاعات پرداخت هنوز توسط مدیر تنظیم نشده است.") + "\n\nپس از واریز، فیش واریزی را ارسال کنید تا مدیران بررسی کنند.",
       menuKeyboard());
   }
 
@@ -674,7 +712,7 @@ async function onCallback(query, env) {
   if (data === "admin:pending") {
     if (!isAdmin(userId, env)) return send(env, chatId, "دسترسی مدیریت ندارید.");
     const result = await env.DB.prepare(
-      "SELECT code,product,quantity,amount,status FROM orders " +
+      "SELECT code,product,COALESCE(quantity_quarters, quantity * 4) AS quantity_quarters,amount,status FROM orders " +
       "WHERE status='pending_review' ORDER BY created_at LIMIT 20"
     ).all();
     const rows = result.results || [];
