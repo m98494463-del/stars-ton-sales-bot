@@ -318,14 +318,9 @@ async function handlePhoto(message, env, userId) {
   }
 
   const suffix = deliveredToAdmin
-    ? "رسید برای بررسی مدیر ارسال شد."
-    : "رسید ذخیره شد، اما ارسال اعلان به مدیر ناموفق بود. مدیر می‌تواند از پنل سفارش‌ها را بررسی کند.";
-  return send(
-    env,
-    message.chat.id,
-    suffix + "\nکد سفارش: " + order.code,
-    menuKeyboard()
-  );
+    ? "فیش واریزی برای بررسی مدیران ارسال شد."
+    : "فیش ذخیره شد، اما ارسال اعلان به مدیر ناموفق بود. لطفاً با پشتیبانی تماس بگیرید.";
+  return send(env, message.chat.id, suffix, menuKeyboard());
 }
 
 async function onMessage(message, env) {
@@ -576,12 +571,7 @@ async function onCallback(query, env) {
         "قیمت این محصول هنوز تنظیم نشده است. لطفاً بعداً مراجعه کنید.",
         menuKeyboard());
     }
-    if (!paymentDetails || paymentDetails.trim() === "" ||
-        paymentDetails.includes("مدیر تنظیم کند")) {
-      return send(env, chatId,
-        "اطلاعات پرداخت هنوز توسط مدیر تنظیم نشده است. سفارش ثبت نشد.",
-        menuKeyboard());
-    }
+    // Seller card details are shown only after the customer confirms the order.
 
     const claim = await env.DB.prepare(
       "UPDATE sessions SET state='processing', updated_at=CURRENT_TIMESTAMP " +
