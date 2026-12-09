@@ -4,7 +4,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 CREATE TABLE IF NOT EXISTS orders (
  code TEXT PRIMARY KEY, user_id TEXT NOT NULL, product TEXT NOT NULL,
- quantity INTEGER NOT NULL, recipient TEXT NOT NULL, amount TEXT NOT NULL,
+ quantity INTEGER NOT NULL, quantity_quarters INTEGER, recipient TEXT NOT NULL, amount TEXT NOT NULL,
  status TEXT NOT NULL, receipt_file_id TEXT, created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_orders_user ON orders(user_id, created_at);
