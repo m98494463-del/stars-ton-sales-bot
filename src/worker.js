@@ -674,7 +674,12 @@ async function onCallback(query, env) {
     const paymentDetails = await getSetting(env, "payment_details");
     if (unitPrice === null) {
       return send(env, chatId,
-        "قیمت این محصول هنوز تنظیم نشده است. لطفاً بعداً مراجعه کنید.",
+        "قیمت این محصول هنوز توسط مدیر تنظیم نشده است.",
+        menuKeyboard());
+    }
+    if (!paymentDetails || paymentDetails.trim() === "اطلاعات پرداخت را مدیر تنظیم کند.") {
+      return send(env, chatId,
+        "اطلاعات پرداخت هنوز توسط مدیر تنظیم نشده است. ثبت سفارش فعلاً امکان‌پذیر نیست.",
         menuKeyboard());
     }
     // Seller card details are shown only after the customer confirms the order.
