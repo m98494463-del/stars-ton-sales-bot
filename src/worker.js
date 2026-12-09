@@ -344,16 +344,22 @@ async function sendOrderStatus(env, chatId, userId, code) {
 }
 
 async function handlePhoto(message, env, userId) {
-  const order = await env.DB.prepare(
+  const waiting = await env.DB.prepare(
     "SELECT code FROM orders WHERE user_id=? AND status='awaiting_receipt' " +
-    "ORDER BY created_at DESC LIMIT 1"
-  ).bind(String(userId)).first();
-
-  if (!order) {
+    "ORDER BY created_at DESC LIMIT 2"
+  ).bind(String(userId)).all();
+  const waitingOrders = waiting.results || [];
+  if (!waitingOrders.length) {
     return send(env, message.chat.id,
       "سفارشِ منتظر رسیدی پیدا نشد. ابتدا سفارش ثبت کنید.",
       menuKeyboard());
   }
+  if (waitingOrders.length > 1) {
+    return send(env, message.chat.id,
+      "چند سفارش در انتظار رسید دارید. برای جلوگیری از اتصال رسید به سفارش اشتباه، لطفاً با پشتیبانی هماهنگ کنید.",
+      menuKeyboard());
+  }
+  const order = waitingOrders[0];
 
   const photos = message.photo || [];
   const photo = photos[photos.length - 1];
