@@ -240,7 +240,7 @@ function parseCommand(text) {
 }
 
 function parseQuantityQuarters(value) {
-  const text = normalizeDigits(value).trim().replace(/[,٫]/g, ".");
+  const text = normalizeDigits(value).trim().replace(/[,٫/]/g, ".");
   if (!/^\d+(?:\.\d{1,2})?$/.test(text)) return null;
   const [whole, fraction = ""] = text.split(".");
   const hundredths = Number(whole) * 100 + Number(fraction.padEnd(2, "0"));
@@ -256,6 +256,14 @@ function progressBar(stage) {
   const stages = ["انتخاب محصول", "تعداد", "گیرنده", "تأیید", "پرداخت"];
   const index = Math.max(0, Math.min(4, stage));
   return "[" + "■".repeat(index + 1) + "□".repeat(4 - index) + "] " + (index + 1) + "/5 — " + stages[index];
+}
+function paymentInstructions(product, quantityQuarters, amount, paymentDetails) {
+  return progressBar(4) + "\nسفارش ثبت شد.\n" +
+    "محصول: " + productTitle(product) + "\n" +
+    "تعداد: " + formatQuantity(quantityQuarters) + "\n" +
+    "مبلغ: " + amount + " تومان\n\n" +
+    "اطلاعات پرداخت:\n" + (paymentDetails || "اطلاعات پرداخت هنوز توسط مدیر تنظیم نشده است.") +
+    "\n\nپس از واریز، فیش واریزی را ارسال کنید تا مدیران بررسی کنند.";
 }
 function parsePrice(value) {
   const text = String(value || "").trim();
@@ -614,6 +622,20 @@ async function onCallback(query, env) {
 
   if (data === "confirm") {
     const session = await getSession(env, userId);
+    if (session && session.state === "processing") {
+      const existingOrder = await env.DB.prepare(
+        "SELECT product,COALESCE(quantity_quarters, quantity * 4) AS quantity_quarters,amount " +
+        "FROM orders WHERE user_id=? AND status='awaiting_receipt' ORDER BY created_at DESC LIMIT 1"
+      ).bind(userId).first();
+      if (existingOrder) {
+        const paymentDetails = await getSetting(env, "payment_details");
+        const response = await send(env, chatId,
+          paymentInstructions(existingOrder.product, existingOrder.quantity_quarters, existingOrder.amount, paymentDetails),
+          menuKeyboard());
+        await clearSession(env, userId);
+        return response;
+      }
+    }
     if (!session || session.state !== "confirm" ||
         !session.product || !session.quantity || !session.recipient) {
       return send(env, chatId,
@@ -688,14 +710,11 @@ async function onCallback(query, env) {
         menuKeyboard());
     }
 
-    await clearSession(env, userId);
-    return send(env, chatId,
-      progressBar(4) + "\nسفارش ثبت شد.\n" +
-      "محصول: " + productTitle(session.product) + "\n" +
-      "تعداد: " + formatQuantity(session.quantity) + "\n" +
-      "مبلغ: " + amount + " تومان" + "\n\n" +
-      "اطلاعات پرداخت:\n" + (paymentDetails || "اطلاعات پرداخت هنوز توسط مدیر تنظیم نشده است.") + "\n\nپس از واریز، فیش واریزی را ارسال کنید تا مدیران بررسی کنند.",
+    const response = await send(env, chatId,
+      paymentInstructions(session.product, session.quantity, amount, paymentDetails),
       menuKeyboard());
+    await clearSession(env, userId);
+    return response;
   }
 
   if (data === "admin:settings") {
@@ -742,7 +761,7 @@ async function onCallback(query, env) {
   if (data === "admin:pending") {
     if (!isAdmin(userId, env)) return send(env, chatId, "دسترسی مدیریت ندارید.");
     const result = await env.DB.prepare(
-      "SELECT code,product,COALESCE(quantity_quarters, quantity * 4) AS quantity_quarters,amount,status FROM orders " +
+      "SELECT code,product,user_id,receipt_file_id,COALESCE(quantity_quarters, quantity * 4) AS quantity_quarters,amount,status FROM orders " +
       "WHERE status='pending_review' ORDER BY created_at LIMIT 20"
     ).all();
     const rows = result.results || [];
@@ -750,16 +769,26 @@ async function onCallback(query, env) {
       return send(env, chatId, "سفارشی در انتظار بررسی نیست.", adminKeyboard());
     }
     for (const order of rows) {
+      const caption = "کد: " + order.code + "\n" +
+        "محصول: " + productTitle(order.product) + "\n" +
+        "تعداد: " + formatQuantity(order.quantity_quarters) + "\n" +
+        "مبلغ: " + order.amount + " تومان\nمشتری: " + order.user_id;
+      const replyMarkup = keyboard([[
+        { text: "تأیید پرداخت", callback_data: "approve:" + order.code },
+        { text: "رد پرداخت", callback_data: "reject:" + order.code }
+      ]]);
+      if (order.receipt_file_id) {
+        try {
+          await telegram(env, "sendPhoto", {
+            chat_id: chatId, photo: order.receipt_file_id, caption, reply_markup: replyMarkup
+          });
+          continue;
+        } catch (error) {
+          console.error("Could not resend receipt photo from pending queue");
+        }
+      }
       await telegram(env, "sendMessage", {
-        chat_id: chatId,
-        text: "کد: " + order.code + "\n" +
-          "محصول: " + productTitle(order.product) + "\n" +
-          "تعداد: " + formatQuantity(order.quantity_quarters) + "\n" +
-          "مبلغ: " + order.amount + " تومان",
-        reply_markup: keyboard([[
-          { text: "تأیید پرداخت", callback_data: "approve:" + order.code },
-          { text: "رد پرداخت", callback_data: "reject:" + order.code }
-        ]])
+        chat_id: chatId, text: caption, reply_markup: replyMarkup
       });
     }
     return;
