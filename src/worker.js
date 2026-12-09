@@ -623,7 +623,6 @@ async function onCallback(query, env) {
     await clearSession(env, userId);
     return send(env, chatId,
       "سفارش ثبت شد.\n" +
-      ""
       "محصول: " + productTitle(session.product) + "\n" +
       "تعداد: " + session.quantity + "\n" +
       "مبلغ: " + amount + "\n\n" +
