@@ -1,6 +1,6 @@
 CREATE TABLE IF NOT EXISTS sessions (
  user_id TEXT PRIMARY KEY, state TEXT NOT NULL, product TEXT, quantity INTEGER,
- recipient TEXT, updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+ recipient TEXT, message_id INTEGER, updated_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 CREATE TABLE IF NOT EXISTS orders (
  code TEXT PRIMARY KEY, user_id TEXT NOT NULL, product TEXT NOT NULL,
@@ -20,3 +20,7 @@ CREATE TABLE IF NOT EXISTS processed_updates (
 );
 CREATE INDEX IF NOT EXISTS idx_processed_updates_created_at
  ON processed_updates(created_at);
+
+CREATE TABLE IF NOT EXISTS ui_messages (
+ user_id TEXT PRIMARY KEY, message_id INTEGER NOT NULL, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
