@@ -9,8 +9,8 @@ export default {
         let schemaReady = false;
         if (env.DB) {
           try {
-            await env.DB.prepare("SELECT message_id,quoted_amount FROM sessions LIMIT 0").all();
-            await env.DB.prepare("SELECT quantity_quarters FROM orders LIMIT 0").all();
+            await env.DB.prepare("SELECT message_id,quoted_amount,quote_expires_at FROM sessions LIMIT 0").all();
+            await env.DB.prepare("SELECT quantity_quarters,quote_expires_at FROM orders LIMIT 0").all();
             await env.DB.prepare("SELECT user_id,message_id FROM ui_messages LIMIT 0").all();
             await env.DB.prepare("SELECT update_id FROM processed_updates LIMIT 0").all();
             schemaReady = true;
@@ -185,7 +185,41 @@ function menuKeyboard() {
   return keyboard([
     [btn("⭐ استارز می‌خوام", "buy:stars", "success")],
     [btn("💎 خرید TON", "buy:ton", "success"), btn("⚡ خرید TRX", "buy:trx", "success")],
-    [btn("🔥 قیمت‌ها", "prices", "danger"), btn("📦 سفارش‌هام", "track", "danger")]
+    [btn("🔥 قیمت‌ها", "prices", "danger"), btn("📦 سفارش‌هام", "track", "danger")],
+    [btn("🔁 مثل دفعه قبل", "repeat:last", "primary")]
+  ]);
+}
+
+function starsPackageKeyboard(unitPrice) {
+  function packageButton(count) {
+    const total = money(String(calculateTotalToman(unitPrice, count * 4)));
+    return btn("⭐ " + count + " | " + total + " تومان", "stars:pack:" + count, "success");
+  }
+  return keyboard([
+    [packageButton(50), packageButton(100)],
+    [packageButton(500)],
+    [btn("✏️ مقدار دلخواه", "stars:custom", "primary")],
+    [btn("🏠 منوی اصلی", "menu", "danger")]
+  ]);
+}
+
+function recipientKeyboard(product) {
+  const rows = [];
+  if (product === "stars") {
+    rows.push([btn("👤 برای خودم", "recipient:me", "success")]);
+  }
+  rows.push([
+    btn("🏠 منوی اصلی", "menu", "primary"),
+    btn("✖️ بی‌خیال", "cancel", "danger")
+  ]);
+  return keyboard(rows);
+}
+
+function quoteConfirmationKeyboard() {
+  return keyboard([
+    [{ text: "تأیید و ثبت سفارش", callback_data: "confirm", style: "success" }],
+    [{ text: "بازگشت به منو", callback_data: "menu", style: "danger" }],
+    [{ text: "لغو سفارش", callback_data: "cancel", style: "danger" }]
   ]);
 }
 
@@ -348,19 +382,32 @@ async function showPrices(env, chatId) {
 
 async function startPurchase(env, chatId, userId, product) {
   const open = await env.DB.prepare(
-    "SELECT code FROM orders WHERE user_id=? AND status='awaiting_receipt' LIMIT 1"
+    "SELECT code FROM orders WHERE user_id=? AND status IN ('awaiting_receipt','pending_review','paid') LIMIT 1"
   ).bind(String(userId)).first();
   if (open) {
     await clearSession(env, userId);
     return send(env, chatId,
-      "⏳ یک سفارش در انتظار رسید دارید. رسید آن را ارسال کنید یا اگر هنوز پرداخت نکرده‌اید، سفارش را لغو کنید.",
+      "⏳ یک سفارش باز دارید. ابتدا وضعیت همان سفارش را پیگیری کنید یا رسید آن را ارسال کنید.",
       openOrderKeyboard());
   }
+
+  if (product === "stars") {
+    await setSession(env, userId, "stars_pack", "stars");
+    const unitPrice = parsePrice(await getSetting(env, "stars_price"));
+    if (unitPrice === null) {
+      return send(env, chatId,
+        "قیمت استارز هنوز توسط مدیر تنظیم نشده است. لطفاً بعداً دوباره تلاش کنید.",
+        navigationKeyboard());
+    }
+    return send(env, chatId,
+      progressBar(1) + "\n\n⭐ بسته استارز را انتخاب کن؛ قیمت هر بسته روی دکمه نوشته شده است.",
+      starsPackageKeyboard(unitPrice));
+  }
+
   await setSession(env, userId, "quantity", product);
   return send(env, chatId,
     progressBar(1) + "\n\n🛒 خرید " + productTitle(product) +
-    "\n\nچند تا می‌خوای؟ 🤔\n\n" +
-    (product === "stars" ? "عدد کامل از 1 تا 10000\nمثلاً: 100" : "از 0.25 تا 10000 (مضرب 0.25)\nمثلاً: 12.5"),
+    "\n\nچند تا می‌خوای؟ 🤔\n\nاز 0.25 تا 10000 (مضرب 0.25)\nمثلاً: 12.5",
     navigationKeyboard());
 }
 
@@ -380,16 +427,16 @@ async function setSetting(env, key, value) {
 
 async function getSession(env, userId) {
   return env.DB.prepare(
-    "SELECT state, product, quantity, recipient, message_id, quoted_amount FROM sessions WHERE user_id=?"
+    "SELECT state, product, quantity, recipient, message_id, quoted_amount, quote_expires_at FROM sessions WHERE user_id=?"
   ).bind(String(userId)).first();
 }
 
 async function setSession(env, userId, state, product) {
   await env.DB.prepare(
-    "INSERT INTO sessions(user_id,state,product,quantity,recipient,message_id,quoted_amount,updated_at) " +
-    "VALUES(?,?,?,NULL,NULL,NULL,NULL,CURRENT_TIMESTAMP) " +
+    "INSERT INTO sessions(user_id,state,product,quantity,recipient,message_id,quoted_amount,quote_expires_at,updated_at) " +
+    "VALUES(?,?,?,NULL,NULL,NULL,NULL,NULL,CURRENT_TIMESTAMP) " +
     "ON CONFLICT(user_id) DO UPDATE SET state=excluded.state, product=excluded.product, " +
-    "quantity=NULL, recipient=NULL, quoted_amount=NULL, updated_at=CURRENT_TIMESTAMP"
+    "quantity=NULL, recipient=NULL, quoted_amount=NULL, quote_expires_at=NULL, updated_at=CURRENT_TIMESTAMP"
   ).bind(String(userId), state, product || null).run();
 }
 
@@ -430,14 +477,60 @@ function progressBar(stage) {
   const index = Math.max(0, Math.min(4, stage));
   return "[" + "■".repeat(index + 1) + "□".repeat(4 - index) + "] " + (index + 1) + "/5 — " + stages[index];
 }
-function paymentInstructions(product, quantityQuarters, amount, paymentDetails) {
+function formatQuoteExpiry(expiresAt) {
+  const date = new Date(expiresAt);
+  const formatted = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Tehran",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23"
+  }).format(date);
+  return formatted + " (به وقت تهران)";
+}
+
+function createQuoteExpiry() {
+  return new Date(Date.now() + 15 * 60 * 1000).toISOString();
+}
+
+async function saveQuoteAndShow(env, chatId, userId, product, quantityQuarters, recipient, notice) {
+  const unitPrice = parsePrice(await getSetting(env, product + "_price"));
+  if (unitPrice === null) {
+    return send(env, chatId, "قیمت این محصول هنوز توسط مدیر تنظیم نشده است.", navigationKeyboard());
+  }
+
+  const amount = String(calculateTotalToman(unitPrice, quantityQuarters));
+  const expiresAt = createQuoteExpiry();
+  await env.DB.prepare(
+    "INSERT INTO sessions(user_id,state,product,quantity,recipient,message_id,quoted_amount,quote_expires_at,updated_at) " +
+    "VALUES(?,'confirm',?,?,?,NULL,?,?,CURRENT_TIMESTAMP) " +
+    "ON CONFLICT(user_id) DO UPDATE SET state='confirm',product=excluded.product,quantity=excluded.quantity," +
+    "recipient=excluded.recipient,quoted_amount=excluded.quoted_amount,quote_expires_at=excluded.quote_expires_at," +
+    "updated_at=CURRENT_TIMESTAMP"
+  ).bind(String(userId), product, quantityQuarters, recipient, amount, expiresAt).run();
+
+  const text = (notice ? notice + "\n\n" : "") +
+    progressBar(3) + "\nمحصول: " + productTitle(product) +
+    "\nتعداد: " + formatQuantity(quantityQuarters) +
+    "\nگیرنده: " + recipient +
+    "\nمبلغ نهایی: " + amount + " تومان" +
+    "\n⏳ این قیمت تا " + formatQuoteExpiry(expiresAt) + " معتبر است." +
+    "\nبرای ثبت سفارش، تأیید را بزنید.";
+  return send(env, chatId, text, quoteConfirmationKeyboard());
+}
+
+function paymentInstructions(product, quantityQuarters, amount, paymentDetails, expiresAt) {
   return progressBar(4) + "\nسفارش ثبت شد.\n" +
     "محصول: " + productTitle(product) + "\n" +
     "تعداد: " + formatQuantity(quantityQuarters) + "\n" +
-    "مبلغ: " + amount + " تومان\n\n" +
+    "مبلغ: " + amount + " تومان\n" +
+    "⏳ این قیمت تا " + formatQuoteExpiry(expiresAt) + " معتبر است.\n\n" +
     "اطلاعات پرداخت:\n" + (paymentDetails || "اطلاعات پرداخت هنوز توسط مدیر تنظیم نشده است.") +
     "\n\nپس از واریز، فیش واریزی را ارسال کنید تا مدیران بررسی کنند.";
 }
+
 function parsePrice(value) {
   let text = String(value || "").trim();
   if (/^\d{1,3}([,٬]\d{3})+(\.\d+)?$/.test(text)) {
@@ -542,13 +635,34 @@ async function isValidRecipient(product, text) {
 
 function statusTitle(status) {
   const titles = {
-    awaiting_receipt: "در انتظار ارسال رسید",
-    pending_review: "در انتظار بررسی مدیر",
-    paid: "پرداخت تأیید شده",
+    awaiting_receipt: "در انتظار پرداخت و ارسال رسید",
+    pending_review: "👀 در حال بررسی رسید",
+    paid: "✅ پرداخت تأیید شد؛ در انتظار ارسال",
+    completed: "🚀 ارسال شد",
     rejected: "پرداخت رد شده",
-    cancelled: "لغو شده"
+    cancelled: "لغو شده",
+    expired: "اعتبار قیمت تمام شده"
   };
   return titles[status] || "نامشخص";
+}
+
+function trackingText(status) {
+  if (status === "awaiting_receipt") {
+    return "⏳ منتظر پرداخت و ارسال رسید هستیم.";
+  }
+  if (status === "pending_review") {
+    return "🧾 رسید دریافت شد\n👀 در حال بررسی پرداخت توسط مدیر\n⏳ پس از تأیید، سفارش ارسال می‌شود.";
+  }
+  if (status === "paid") {
+    return "🧾 رسید دریافت شد\n✅ پرداخت تأیید شد\n📦 سفارش در انتظار ارسال است.";
+  }
+  if (status === "completed") {
+    return "🧾 رسید دریافت شد\n✅ پرداخت تأیید شد\n🚀 سفارش ارسال شد\n🎉 سفارش شما با موفقیت تکمیل شد!";
+  }
+  if (status === "rejected") return "❌ رسید یا پرداخت تأیید نشد. برای هماهنگی با پشتیبانی تماس بگیرید.";
+  if (status === "cancelled") return "سفارش لغو شده است.";
+  if (status === "expired") return "⏰ اعتبار قیمت سفارش تمام شده است. پیش از پرداخت، سفارش جدید ثبت کنید.";
+  return "وضعیت سفارش مشخص نیست.";
 }
 
 async function lookupOrder(env, userId, code) {
@@ -569,7 +683,8 @@ async function sendMyOrders(env, chatId, userId) {
   }
   const lines = orders.map(function (order) {
     return productTitle(order.product) + " × " + formatQuantity(order.quantity_quarters) +
-      "\n💰 " + money(order.amount) + " تومان\n📍 " + statusTitle(order.status);
+      "\n💰 " + money(order.amount) + " تومان\n📍 " + statusTitle(order.status) +
+      "\n" + trackingText(order.status);
   });
   return send(env, chatId, "📦 آخرین سفارش‌هات:\n\n" + lines.join("\n\n"), menuKeyboard());
 }
@@ -585,15 +700,43 @@ async function sendOrderStatus(env, chatId, userId, code) {
     "وضعیت سفارش شما:\n" +
       "محصول: " + productTitle(order.product) + "\n" +
       "تعداد: " + formatQuantity(order.quantity_quarters) + "\n" +
-      "مبلغ: " + order.amount + " تومان" + "\n" +
-      "وضعیت: " + statusTitle(order.status),
+      "مبلغ: " + order.amount + " تومان\n" +
+      "وضعیت: " + statusTitle(order.status) + "\n\n" +
+      trackingText(order.status),
     menuKeyboard()
+  );
+}
+
+async function repeatLastOrder(env, chatId, userId) {
+  const open = await env.DB.prepare(
+    "SELECT code FROM orders WHERE user_id=? AND status IN ('awaiting_receipt','pending_review','paid') LIMIT 1"
+  ).bind(String(userId)).first();
+  if (open) {
+    return send(env, chatId,
+      "⏳ یک سفارش باز دارید. بعد از تعیین تکلیف آن می‌توانید سفارش قبلی را تکرار کنید.",
+      openOrderKeyboard());
+  }
+
+  const previous = await env.DB.prepare(
+    "SELECT product,COALESCE(quantity_quarters, quantity * 4) AS quantity_quarters,recipient " +
+    "FROM orders WHERE user_id=? AND status NOT IN ('cancelled','rejected','expired') " +
+    "ORDER BY created_at DESC LIMIT 1"
+  ).bind(String(userId)).first();
+
+  if (!previous) {
+    return send(env, chatId, "هنوز سفارش قبلی قابل تکراری ندارید.", menuKeyboard());
+  }
+
+  return saveQuoteAndShow(
+    env, chatId, userId, previous.product,
+    Number(previous.quantity_quarters), previous.recipient,
+    "🔁 سفارش قبلی بارگذاری شد. مبلغ با قیمت فعلی محاسبه شده و برای 15 دقیقه معتبر است."
   );
 }
 
 async function handlePhoto(message, env, userId) {
   const waiting = await env.DB.prepare(
-    "SELECT code FROM orders WHERE user_id=? AND status='awaiting_receipt' " +
+    "SELECT code,quote_expires_at FROM orders WHERE user_id=? AND status='awaiting_receipt' " +
     "ORDER BY created_at DESC LIMIT 2"
   ).bind(String(userId)).all();
   const waitingOrders = waiting.results || [];
@@ -632,7 +775,11 @@ async function handlePhoto(message, env, userId) {
       await telegram(env, "sendPhoto", {
         chat_id: adminId,
         photo: photo.file_id,
-        caption: "رسید واریزی — کد اختصاصی سفارش: " + order.code + "\nمشتری: " + userId + "\nکد فقط برای مدیران است؛ پیش از تحویل ارز تطبیق دهید.",
+        caption: "رسید واریزی — کد اختصاصی سفارش: " + order.code + "\nمشتری: " + userId +
+          (order.quote_expires_at && Date.now() > new Date(order.quote_expires_at).getTime()
+            ? "\n⚠️ رسید پس از پایان اعتبار قیمت ارسال شده؛ زمان و مبلغ واریز را بررسی کنید."
+            : "") +
+          "\nکد فقط برای مدیران است؛ پیش از تحویل ارز تطبیق دهید.",
         reply_markup: keyboard([[
           { text: "تأیید پرداخت", callback_data: "approve:" + order.code, style: "success" },
           { text: "رد پرداخت", callback_data: "reject:" + order.code, style: "danger" }
@@ -645,8 +792,8 @@ async function handlePhoto(message, env, userId) {
   }
 
   const suffix = deliveredToAdmin
-    ? "فیش واریزی برای بررسی مدیران ارسال شد."
-    : "فیش ذخیره شد، اما ارسال اعلان به مدیر ناموفق بود. لطفاً با پشتیبانی تماس بگیرید.";
+    ? "🧾 رسید دریافت شد.\n\n" + trackingText("pending_review")
+    : "🧾 رسید ذخیره شد، اما اعلان مدیر ناموفق بود. لطفاً با پشتیبانی تماس بگیرید.";
   return send(env, message.chat.id, suffix, menuKeyboard());
 }
 
@@ -803,36 +950,19 @@ async function onMessage(message, env) {
       "UPDATE sessions SET state='recipient', quantity=?, updated_at=CURRENT_TIMESTAMP WHERE user_id=?"
     ).bind(quantity, userId).run();
     const prompt = progressBar(2) + "\n" + (session.product === "stars"
-      ? "آیدی عددی یا نام کاربری تلگرامِ گیرنده استارز را ارسال کنید."
+      ? "آیدی عددی یا نام کاربری تلگرامِ گیرنده استارز را ارسال کنید؛ یا دکمه «برای خودم» را بزنید."
       : "آدرس کیف پول " + (session.product === "trx" ? "TRON (TRX)" : "TON") + " گیرنده را ارسال کنید.");
-    return send(env, chatId, prompt, navigationKeyboard());
+    return send(env, chatId, prompt, recipientKeyboard(session.product));
   }
 
   if (session && session.state === "recipient") {
     if (!await isValidRecipient(session.product, text)) {
       return send(env, chatId, "❌ شناسه یا آدرس گیرنده معتبر نیست. آن را دقیق و بدون فاصله ارسال کنید.",
-        navigationKeyboard());
+        recipientKeyboard(session.product));
     }
-    const unitPrice = parsePrice(await getSetting(env, session.product + "_price"));
-    if (unitPrice === null) {
-      return send(env, chatId, "قیمت این محصول هنوز توسط مدیر تنظیم نشده است.", navigationKeyboard());
-    }
-    const previewAmount = String(calculateTotalToman(unitPrice, session.quantity));
-    await env.DB.prepare(
-      "UPDATE sessions SET state='confirm', recipient=?, quoted_amount=?, updated_at=CURRENT_TIMESTAMP WHERE user_id=?"
-    ).bind(text, previewAmount, userId).run();
-
-    return send(env, chatId,
-      progressBar(3) + "\nمحصول: " + productTitle(session.product) +
-      "\nتعداد: " + formatQuantity(session.quantity) +
-      "\nگیرنده: " + text +
-      "\nمبلغ نهایی: " + previewAmount + " تومان" +
-      "\nبرای ثبت سفارش، تأیید را بزنید.",
-      keyboard([
-        [{ text: "تأیید و ثبت سفارش", callback_data: "confirm", style: "success" }],
-        [{ text: "بازگشت به منو", callback_data: "menu", style: "danger" }],
-        [{ text: "لغو سفارش", callback_data: "cancel", style: "danger" }]
-      ]));
+    return saveQuoteAndShow(
+      env, chatId, userId, session.product, session.quantity, text
+    );
   }
 
   if (session && session.state === "confirm") {
@@ -919,6 +1049,51 @@ async function onCallback(query, env) {
     return startPurchase(env, chatId, userId, data.split(":")[1]);
   }
 
+  if (data.startsWith("stars:pack:")) {
+    const count = Number(data.split(":")[2]);
+    if (![50, 100, 500].includes(count)) {
+      return send(env, chatId, "بسته استارز معتبر نیست.", menuKeyboard());
+    }
+    const session = await getSession(env, userId);
+    if (!session || session.state !== "stars_pack" || session.product !== "stars") {
+      return send(env, chatId, "این انتخاب منقضی شده است. خرید استارز را دوباره شروع کنید.", menuKeyboard());
+    }
+    await env.DB.prepare(
+      "UPDATE sessions SET state='recipient',quantity=?,recipient=NULL,quoted_amount=NULL,quote_expires_at=NULL,updated_at=CURRENT_TIMESTAMP " +
+      "WHERE user_id=?"
+    ).bind(count * 4, userId).run();
+    return send(env, chatId,
+      progressBar(2) + "\nآیدی عددی یا نام کاربری تلگرامِ گیرنده استارز را ارسال کنید؛ یا دکمه «برای خودم» را بزنید.",
+      recipientKeyboard("stars"));
+  }
+
+  if (data === "stars:custom") {
+    const session = await getSession(env, userId);
+    if (!session || session.state !== "stars_pack") {
+      return send(env, chatId, "این انتخاب منقضی شده است. خرید استارز را دوباره شروع کنید.", menuKeyboard());
+    }
+    await setSession(env, userId, "quantity", "stars");
+    return send(env, chatId,
+      progressBar(1) + "\nتعداد دلخواه استارز را به‌صورت عدد کامل بین 1 تا 10000 وارد کنید.",
+      navigationKeyboard());
+  }
+
+  if (data === "recipient:me") {
+    const session = await getSession(env, userId);
+    if (!session || session.state !== "recipient" || session.product !== "stars") {
+      return send(env, chatId, "این مرحله خرید منقضی شده است. دوباره از منو شروع کنید.", menuKeyboard());
+    }
+    const selfId = String(userId);
+    return saveQuoteAndShow(
+      env, chatId, userId, "stars", session.quantity, selfId,
+      "👤 گیرنده، حساب تلگرام خودتان ثبت شد."
+    );
+  }
+
+  if (data === "repeat:last") {
+    return repeatLastOrder(env, chatId, userId);
+  }
+
   if (data === "confirm") {
     const session = await getSession(env, userId);
     if (session && session.state === "processing") {
@@ -951,20 +1126,22 @@ async function onCallback(query, env) {
         menuKeyboard());
     }
 
-    const unitPriceText = await getSetting(env, session.product + "_price");
-    const unitPrice = parsePrice(unitPriceText);
     const paymentDetails = await getSetting(env, "payment_details");
-    if (unitPrice === null) {
-      return send(env, chatId,
-        "قیمت این محصول هنوز توسط مدیر تنظیم نشده است.",
-        menuKeyboard());
-    }
     if (!paymentDetails || paymentDetails.trim() === "اطلاعات پرداخت را مدیر تنظیم کند.") {
       return send(env, chatId,
         "اطلاعات پرداخت هنوز توسط مدیر تنظیم نشده است. ثبت سفارش فعلاً امکان‌پذیر نیست.",
         menuKeyboard());
     }
-    // Seller card details are shown only after the customer confirms the order.
+
+    const quoteExpiry = new Date(session.quote_expires_at || "").getTime();
+    if (!/^\d+$/.test(String(session.quoted_amount || "")) ||
+        !Number.isFinite(quoteExpiry) || quoteExpiry <= Date.now()) {
+      return saveQuoteAndShow(
+        env, chatId, userId, session.product, session.quantity, session.recipient,
+        "⏰ مهلت قیمت قبلی تمام شد؛ مبلغ با قیمت فعلی محاسبه شد. لطفاً دوباره بررسی و تأیید کنید."
+      );
+    }
+    // The quoted amount remains fixed until the displayed 15-minute deadline.
 
     const claim = await env.DB.prepare(
       "UPDATE sessions SET state='processing', updated_at=CURRENT_TIMESTAMP " +
@@ -976,19 +1153,17 @@ async function onCallback(query, env) {
         menuKeyboard());
     }
 
-    const amount = /^\d+$/.test(String(session.quoted_amount || ""))
-      ? String(session.quoted_amount)
-      : String(calculateTotalToman(unitPrice, session.quantity));
+    const amount = String(session.quoted_amount);
     let orderCode = null;
     try {
       for (let attempt = 0; attempt < 12; attempt++) {
         const candidate = await makeOrderCode();
         try {
           await env.DB.prepare(
-            "INSERT INTO orders(code,user_id,product,quantity,quantity_quarters,recipient,amount,status,created_at) " +
-            "VALUES(?,?,?,?,?,?,?, 'awaiting_receipt',CURRENT_TIMESTAMP)"
+            "INSERT INTO orders(code,user_id,product,quantity,quantity_quarters,recipient,amount,status,quote_expires_at,created_at) " +
+            "VALUES(?,?,?,?,?,?,?, 'awaiting_receipt',?,CURRENT_TIMESTAMP)"
           ).bind(candidate, userId, session.product, Math.ceil(session.quantity / 4), session.quantity,
-            session.recipient, amount).run();
+            session.recipient, amount, session.quote_expires_at).run();
           orderCode = candidate;
           break;
         } catch (error) {
@@ -1015,7 +1190,7 @@ async function onCallback(query, env) {
     }
 
     const response = await send(env, chatId,
-      paymentInstructions(session.product, session.quantity, amount, paymentDetails),
+      paymentInstructions(session.product, session.quantity, amount, paymentDetails, session.quote_expires_at),
       openOrderKeyboard());
     await clearSession(env, userId);
     return response;
@@ -1098,6 +1273,32 @@ async function onCallback(query, env) {
     return;
   }
 
+  if (data.startsWith("complete:")) {
+    if (!isAdmin(userId, env)) return send(env, chatId, "دسترسی مدیریت ندارید.");
+    const code = data.slice("complete:".length);
+    if (!/^\d{10}$/.test(code)) return send(env, chatId, "کد سفارش معتبر نیست.");
+    const updateResult = await env.DB.prepare(
+      "UPDATE orders SET status='completed' WHERE code=? AND status='paid'"
+    ).bind(code).run();
+    if (!updateResult.meta || updateResult.meta.changes !== 1) {
+      return send(env, chatId, "این سفارش در وضعیت قابل ارسال نیست یا قبلاً ارسال شده است.", adminKeyboard());
+    }
+    const order = await env.DB.prepare(
+      "SELECT user_id FROM orders WHERE code=?"
+    ).bind(code).first();
+    if (order) {
+      try {
+        await forgetActiveMessage(env, order.user_id);
+        await send(env, order.user_id,
+          "🎉 خبر خوب! سفارش شما ارسال شد.\n\n" + trackingText("completed"),
+          menuKeyboard());
+      } catch (error) {
+        console.error("Could not notify customer about completed order");
+      }
+    }
+    return send(env, chatId, "🚀 ارسال سفارش " + code + " ثبت شد.", adminKeyboard());
+  }
+
   if (data.startsWith("approve:") || data.startsWith("reject:")) {
     if (!isAdmin(userId, env)) return send(env, chatId, "دسترسی مدیریت ندارید.");
     const parts = data.split(":");
@@ -1125,11 +1326,19 @@ async function onCallback(query, env) {
         // Do not overwrite the customer's active order/menu message with a status notification.
         await forgetActiveMessage(env, order.user_id);
         await send(env, order.user_id,
-          "وضعیت سفارش شما: " + statusTitle(status) + ".",
+          "وضعیت سفارش شما: " + statusTitle(status) + "\n\n" + trackingText(status),
           menuKeyboard());
       } catch (error) {
         console.error("Could not notify customer about order status");
       }
+    }
+    if (status === "paid") {
+      return send(env, chatId,
+        "✅ پرداخت سفارش " + code + " تأیید شد. پس از انجام تحویل، دکمه ثبت ارسال را بزنید.",
+        keyboard([
+          [{ text: "🚀 ثبت ارسال سفارش", callback_data: "complete:" + code, style: "success" }],
+          [{ text: "🏠 پنل مدیریت", callback_data: "admin:home", style: "danger" }]
+        ]));
     }
     return send(env, chatId,
       "وضعیت سفارش " + code + " به‌روزرسانی شد: " + statusTitle(status) + ".",
