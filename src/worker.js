@@ -411,7 +411,10 @@ function paymentInstructions(product, quantityQuarters, amount, paymentDetails) 
     "\n\nپس از واریز، فیش واریزی را ارسال کنید تا مدیران بررسی کنند.";
 }
 function parsePrice(value) {
-  const text = String(value || "").trim();
+  let text = String(value || "").trim();
+  if (/^\d{1,3}([,٬]\d{3})+(\.\d+)?$/.test(text)) {
+    text = text.replace(/[,٬]/g, "");
+  }
   if (!/^\d+(?:\.\d{1,6})?$/.test(text)) return null;
   const pieces = text.split(".");
   const whole = BigInt(pieces[0]);
@@ -437,12 +440,19 @@ function productTitle(product) {
   return product === "stars" ? "استارز ⭐" : product === "trx" ? "ترون TRX" : "TON";
 }
 
+function isValidRecipient(product, text) {
+  if (product === "stars") return /^(@?[A-Za-z][A-Za-z0-9_]{4,31}|\d{5,15})$/.test(text);
+  if (product === "trx") return /^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(text);
+  return /^([EU]Q[A-Za-z0-9_-]{46}|-?\d:[0-9a-fA-F]{64}|[a-z0-9-]{4,126}\.ton)$/.test(text);
+}
+
 function statusTitle(status) {
   const titles = {
     awaiting_receipt: "در انتظار ارسال رسید",
     pending_review: "در انتظار بررسی مدیر",
     paid: "پرداخت تأیید شده",
-    rejected: "پرداخت رد شده"
+    rejected: "پرداخت رد شده",
+    cancelled: "لغو شده"
   };
   return titles[status] || "نامشخص";
 }
@@ -548,6 +558,7 @@ async function handlePhoto(message, env, userId) {
 
 async function onMessage(message, env) {
   if (!message || !message.chat || !message.from) return;
+  if (message.chat.type && message.chat.type !== "private") return;
 
   const chatId = message.chat.id;
   const userId = String(message.from.id);
@@ -615,7 +626,7 @@ async function onMessage(message, env) {
   }
 
   if (message.photo) return handlePhoto(message, env, userId);
-  if (!text) return;
+  if (!text) return send(env, chatId, "📸 رسید را به‌صورت عکس ارسال کنید، نه فایل.", menuKeyboard());
 
   const session = await getSession(env, userId);
 
@@ -672,6 +683,10 @@ async function onMessage(message, env) {
 
   if (session && session.state === "quantity") {
     const quantity = parseQuantityQuarters(text);
+    if (session.product === "stars" &&
+        (quantity === null || quantity % 4 !== 0 || quantity > MAX_QUANTITY_QUARTERS)) {
+      return send(env, chatId, "⭐ تعداد استارز باید عدد کامل بین 1 تا 10000 باشد.", navigationKeyboard());
+    }
     if (quantity === null || quantity > MAX_QUANTITY_QUARTERS) {
       return send(env, chatId,
         "تعداد باید بین 0.25 تا 10000 و مضرب 0.25 باشد. مثال: 2.25",
@@ -687,8 +702,8 @@ async function onMessage(message, env) {
   }
 
   if (session && session.state === "recipient") {
-    if (text.length < 4 || text.length > 120 || /[\r\n]/.test(text)) {
-      return send(env, chatId, "اطلاعات گیرنده معتبر نیست. متن 4 تا 120 نویسه‌ای ارسال کنید.",
+    if (!isValidRecipient(session.product, text)) {
+      return send(env, chatId, "❌ شناسه یا آدرس گیرنده معتبر نیست. آن را دقیق و بدون فاصله ارسال کنید.",
         navigationKeyboard());
     }
     const unitPrice = parsePrice(await getSetting(env, session.product + "_price"));
@@ -743,7 +758,8 @@ async function onCallback(query, env) {
   const chatId = query.message && query.message.chat ? query.message.chat.id : null;
   const data = String(query.data || "");
   if (!userId || chatId === null) return;
-  if (query.message && query.message.message_id) {
+  if (query.message.chat.type && query.message.chat.type !== "private") return;
+  if (query.message && query.message.message_id && query.message.text) {
     await env.DB.prepare(
       "INSERT INTO ui_messages(user_id,message_id,updated_at) VALUES(?,?,CURRENT_TIMESTAMP) " +
       "ON CONFLICT(user_id) DO UPDATE SET message_id=excluded.message_id, updated_at=CURRENT_TIMESTAMP"
