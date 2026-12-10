@@ -906,6 +906,18 @@ async function onMessage(message, env) {
 
   const session = await getSession(env, userId);
 
+  if (session && session.state === "stars_pack") {
+    const lockExpiry = new Date(session.quote_expires_at || "").getTime();
+    if (!/^\d+$/.test(String(session.quoted_amount || "")) ||
+        !Number.isFinite(lockExpiry) || lockExpiry <= Date.now()) {
+      return showStarsPackages(env, chatId, userId,
+        "⏰ مهلت قیمت قبلی تمام شد؛ قیمت‌های تازه را انتخاب کنید.");
+    }
+    return send(env, chatId,
+      "⭐ یکی از بسته‌های استارز را انتخاب کنید یا «مقدار دلخواه» را بزنید.",
+      starsPackageKeyboard(BigInt(session.quoted_amount)));
+  }
+
   // Tracking mode has priority over the order-entry states.
   if (session && session.state === "tracking") {
     if (!/^\d{10}$/.test(text)) {
