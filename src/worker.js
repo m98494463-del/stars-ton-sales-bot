@@ -264,17 +264,18 @@ async function setupBotMenu(env, chatId) {
 
 async function showWelcome(env, chatId, name) {
   await setupBotMenu(env, chatId);
-  const greeting = "سلام " + (name || "رفیق") +
-    " 👋✨\n\nخوش اومدی! دکمه‌های پایین همیشه دم دستته 👇";
-  // First show the persistent bottom keyboard, then update this same message
-  // with the inline menu so the chat does not accumulate duplicate UI messages.
-  await send(env, chatId, greeting, barKeyboard());
-  return showMenu(env, chatId, greeting);
+  await forgetActiveMessage(env, chatId);
+  await telegram(env, "sendMessage", {
+    chat_id: chatId,
+    text: "سلام " + (name || "رفیق") + " 👋✨\n\nخوش اومدی! دکمه‌های پایین همیشه دم دستته 👇",
+    reply_markup: barKeyboard()
+  });
+  // Keep the welcome message static; this menu is the message edited during purchase.
+  return showMenu(env, chatId);
 }
 
-async function showMenu(env, chatId, greeting) {
+async function showMenu(env, chatId) {
   return send(env, chatId,
-    (greeting ? greeting + "\n\n" : "") +
     "🛍 خب، چی بزنیم؟\n\n" +
     "⭐ استارز\n\n" +
     "💎 TON\n\n" +
@@ -294,9 +295,12 @@ async function showPrices(env, chatId) {
     { key: "ton", title: "💎 تون کوین (TON)", unit: "TON", packs: [1, 5, 10] },
     { key: "trx", title: "⚡ ترون (TRX)", unit: "TRX", packs: [10, 50, 100] }
   ];
+  const prices = await Promise.all(items.map(function (item) {
+    return getSetting(env, item.key + "_price");
+  }));
   const sections = [];
-  for (const item of items) {
-    const price = parsePrice(await getSetting(env, item.key + "_price"));
+  for (const [index, item] of items.entries()) {
+    const price = parsePrice(prices[index]);
     if (price === null) {
       sections.push(item.title + "\n⏳ به‌زودی…");
       continue;
@@ -309,16 +313,26 @@ async function showPrices(env, chatId) {
   }
   return send(env, chatId,
     "🔥 لیست قیمت امروز 🔥\n\n" + sections.join("\n\n➖➖➖➖➖\n\n") +
-    "\n\n💡 مقدار دلخواه هم میشه: از 0.25 تا 10000 (مضرب 0.25)\n" +
+    "\n\n💡 مقدار دلخواه هم میشه (تا 10000)\n⭐ استارز: عدد کامل | TON و TRX: مضرب 0.25\n" +
     "🧾 بعد از واریز، رسید رو بفرست تا بررسی بشه.",
     menuKeyboard());
 }
 
 async function startPurchase(env, chatId, userId, product) {
+  const open = await env.DB.prepare(
+    "SELECT code FROM orders WHERE user_id=? AND status='awaiting_receipt' LIMIT 1"
+  ).bind(String(userId)).first();
+  if (open) {
+    await clearSession(env, userId);
+    return send(env, chatId,
+      "⏳ یک سفارش در انتظار رسید دارید. رسید آن را ارسال کنید یا اگر هنوز پرداخت نکرده‌اید، سفارش را لغو کنید.",
+      openOrderKeyboard());
+  }
   await setSession(env, userId, "quantity", product);
   return send(env, chatId,
     progressBar(1) + "\n\n🛒 خرید " + productTitle(product) +
-    "\n\nچند تا می‌خوای؟ 🤔\n\nاز 0.25 تا 10000 (مضرب 0.25)\nمثلاً: 12.5",
+    "\n\nچند تا می‌خوای؟ 🤔\n\n" +
+    (product === "stars" ? "عدد کامل از 1 تا 10000\nمثلاً: 100" : "از 0.25 تا 10000 (مضرب 0.25)\nمثلاً: 12.5"),
     navigationKeyboard());
 }
 
