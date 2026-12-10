@@ -440,10 +440,76 @@ function productTitle(product) {
   return product === "stars" ? "استارز ⭐" : product === "trx" ? "ترون TRX" : "TON";
 }
 
-function isValidRecipient(product, text) {
-  if (product === "stars") return /^(@?[A-Za-z][A-Za-z0-9_]{4,31}|\d{5,15})$/.test(text);
-  if (product === "trx") return /^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(text);
-  return /^([EU]Q[A-Za-z0-9_-]{46}|-?\d:[0-9a-fA-F]{64}|[a-z0-9-]{4,126}\.ton)$/.test(text);
+function decodeBase58(value) {
+  const alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+  let number = 0n;
+  for (const char of value) {
+    const digit = alphabet.indexOf(char);
+    if (digit < 0) return null;
+    number = number * 58n + BigInt(digit);
+  }
+  let hex = number.toString(16);
+  if (hex.length % 2) hex = "0" + hex;
+  const bytes = [];
+  for (let i = 0; i < hex.length; i += 2) bytes.push(parseInt(hex.slice(i, i + 2), 16));
+  let zeroes = 0;
+  while (zeroes < value.length && value[zeroes] === "1") zeroes++;
+  return new Uint8Array(new Array(zeroes).fill(0).concat(bytes));
+}
+
+async function isValidRecipient(product, text) {
+  if (product === "stars") {
+    return /^(@?[A-Za-z][A-Za-z0-9_]{4,31}|\d{5,15})$/.test(text);
+  }
+
+  if (product === "trx") {
+    // TRON wallets commonly share Base58Check addresses (T...).
+    if (/^41[0-9a-fA-F]{40}$/.test(text)) return true; // API hex representation
+    if (!/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(text)) return false;
+    const decoded = decodeBase58(text);
+    if (!decoded || decoded.length !== 25 || decoded[0] !== 0x41) return false;
+    const payload = decoded.slice(0, 21);
+    const hash1 = new Uint8Array(await crypto.subtle.digest("SHA-256", payload));
+    const hash2 = new Uint8Array(await crypto.subtle.digest("SHA-256", hash1));
+    for (let i = 0; i < 4; i++) {
+      if (hash2[i] !== decoded[21 + i]) return false;
+    }
+    return true;
+  }
+
+  // TON raw format: signed 8-bit workchain + 64 hexadecimal digits.
+  const raw = /^(-?\d+):([0-9a-fA-F]{64})$/.exec(text);
+  if (raw) {
+    const workchain = Number(raw[1]);
+    return Number.isInteger(workchain) && workchain >= -128 && workchain <= 127;
+  }
+  // TON DNS names are accepted by syntax; resolution is not performed here.
+  if (/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}\.ton$/i.test(text) ||
+      /^[a-z0-9](?:[a-z0-9-]{2,61}[a-z0-9])?\.ton$/i.test(text)) {
+    return true;
+  }
+
+  // Mainnet friendly addresses are exactly 48 Base64/Base64URL characters.
+  // Validate both the mainnet flag and CRC16 checksum, rather than prefix alone.
+  if (!/^[EU][A-Za-z0-9+/_-]{47}$/.test(text)) return false;
+  try {
+    const base64 = text.replace(/-/g, "+").replace(/_/g, "/");
+    const binary = atob(base64);
+    if (binary.length !== 36) return false;
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    if (bytes[0] !== 0x11 && bytes[0] !== 0x51) return false;
+    let crc = 0;
+    for (let i = 0; i < 34; i++) {
+      crc ^= bytes[i] << 8;
+      for (let bit = 0; bit < 8; bit++) {
+        crc = (crc & 0x8000) ? ((crc << 1) ^ 0x1021) & 0xffff : (crc << 1) & 0xffff;
+      }
+    }
+    return bytes[34] === ((crc >> 8) & 0xff) && bytes[35] === (crc & 0xff);
+  } catch (_) {
+    return false;
+  }
 }
 
 function statusTitle(status) {
@@ -702,7 +768,7 @@ async function onMessage(message, env) {
   }
 
   if (session && session.state === "recipient") {
-    if (!isValidRecipient(session.product, text)) {
+    if (!await isValidRecipient(session.product, text)) {
       return send(env, chatId, "❌ شناسه یا آدرس گیرنده معتبر نیست. آن را دقیق و بدون فاصله ارسال کنید.",
         navigationKeyboard());
     }
