@@ -230,6 +230,33 @@ async function forgetActiveMessage(env, chatId) {
     .bind(String(chatId)).run();
 }
 
+async function deleteMessage(env, chatId, messageId) {
+  try {
+    await telegram(env, "deleteMessage", {
+      chat_id: chatId,
+      message_id: messageId
+    });
+  } catch (_) {
+    // Deletion is best-effort; it must not interrupt the order flow.
+  }
+}
+
+async function dropActiveMessage(env, chatId) {
+  const row = await env.DB.prepare(
+    "SELECT message_id FROM ui_messages WHERE user_id=?"
+  ).bind(String(chatId)).first();
+
+  // Keep the payment instructions visible until the receipt is submitted.
+  const open = await env.DB.prepare(
+    "SELECT code FROM orders WHERE user_id=? AND status='awaiting_receipt' LIMIT 1"
+  ).bind(String(chatId)).first();
+
+  if (row && row.message_id && !open) {
+    await deleteMessage(env, chatId, row.message_id);
+  }
+  await forgetActiveMessage(env, chatId);
+}
+
 function openOrderKeyboard() {
   return keyboard([
     [btn("🗑 لغو سفارش پرداخت‌نشده", "drop", "danger")],
@@ -629,8 +656,19 @@ async function onMessage(message, env) {
 
   const chatId = message.chat.id;
   const userId = String(message.from.id);
-  // Keep the editable menu pointer while users type; incoming photos/files get a separate response.
-  if (!message.text) await forgetActiveMessage(env, chatId);
+  // Remove user text from the visible chat; commands/menu taps also reset the active UI.
+  if (message.text) {
+    await deleteMessage(env, chatId, message.message_id);
+    const incomingText = message.text.trim();
+    if (incomingText.startsWith("/") ||
+        Object.prototype.hasOwnProperty.call(BAR, incomingText)) {
+      await dropActiveMessage(env, chatId);
+    }
+  } else {
+    // Incoming photos/files get a separate response instead of editing the previous menu.
+    await forgetActiveMessage(env, chatId);
+  }
+
   const text = normalizeDigits((message.text || "").trim());
   const command = parseCommand(text);
 
