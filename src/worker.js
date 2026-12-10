@@ -245,7 +245,7 @@ function confirmCancelOrderKeyboard() {
 }
 
 // دکمه «منو» کنار کادر تایپ؛ خطای آن نباید ربات را متوقف کند
-async function setupBotMenu(env, chatId) {
+async function setupBotMenu(env) {
   try {
     await telegram(env, "setMyCommands", {
       commands: [
@@ -256,14 +256,15 @@ async function setupBotMenu(env, chatId) {
         { command: "cancel", description: "✖️ لغو" }
       ]
     });
-    await telegram(env, "setChatMenuButton", { chat_id: chatId, menu_button: { type: "commands" } });
+    // Set the default menu button globally instead of repeating it per chat.
+    await telegram(env, "setChatMenuButton", { menu_button: { type: "commands" } });
   } catch (error) {
     console.error("Could not set up bot menu");
   }
 }
 
 async function showWelcome(env, chatId, name) {
-  await setupBotMenu(env, chatId);
+  if (isAdmin(chatId, env)) await setupBotMenu(env);
   await forgetActiveMessage(env, chatId);
   await telegram(env, "sendMessage", {
     chat_id: chatId,
@@ -628,6 +629,8 @@ async function onMessage(message, env) {
 
   const chatId = message.chat.id;
   const userId = String(message.from.id);
+  // Keep the editable menu pointer while users type; incoming photos/files get a separate response.
+  if (!message.text) await forgetActiveMessage(env, chatId);
   const text = normalizeDigits((message.text || "").trim());
   const command = parseCommand(text);
 
@@ -1081,6 +1084,8 @@ async function onCallback(query, env) {
     ).bind(code).first();
     if (order) {
       try {
+        // Do not overwrite the customer's active order/menu message with a status notification.
+        await forgetActiveMessage(env, order.user_id);
         await send(env, order.user_id,
           "وضعیت سفارش شما: " + statusTitle(status) + ".",
           menuKeyboard());
