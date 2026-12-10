@@ -1098,13 +1098,13 @@ async function onCallback(query, env) {
     const session = await getSession(env, userId);
     if (session && session.state === "processing") {
       const existingOrder = await env.DB.prepare(
-        "SELECT product,COALESCE(quantity_quarters, quantity * 4) AS quantity_quarters,amount " +
+        "SELECT product,COALESCE(quantity_quarters, quantity * 4) AS quantity_quarters,amount,quote_expires_at " +
         "FROM orders WHERE user_id=? AND status='awaiting_receipt' ORDER BY created_at DESC LIMIT 1"
       ).bind(userId).first();
       if (existingOrder) {
         const paymentDetails = await getSetting(env, "payment_details");
         const response = await send(env, chatId,
-          paymentInstructions(existingOrder.product, existingOrder.quantity_quarters, existingOrder.amount, paymentDetails),
+          paymentInstructions(existingOrder.product, existingOrder.quantity_quarters, existingOrder.amount, paymentDetails, existingOrder.quote_expires_at),
           openOrderKeyboard());
         await clearSession(env, userId);
         return response;
@@ -1118,11 +1118,11 @@ async function onCallback(query, env) {
     }
 
     const pending = await env.DB.prepare(
-      "SELECT code FROM orders WHERE user_id=? AND status='awaiting_receipt' LIMIT 1"
+      "SELECT code FROM orders WHERE user_id=? AND status IN ('awaiting_receipt','pending_review','paid') LIMIT 1"
     ).bind(userId).first();
     if (pending) {
       return send(env, chatId,
-        "شما یک سفارش در انتظار ارسال رسید دارید. ابتدا رسید همان سفارش را ارسال کنید.",
+        "شما یک سفارش باز دارید. ابتدا وضعیت همان سفارش را پیگیری کنید.",
         menuKeyboard());
     }
 
