@@ -392,16 +392,7 @@ async function startPurchase(env, chatId, userId, product) {
   }
 
   if (product === "stars") {
-    await setSession(env, userId, "stars_pack", "stars");
-    const unitPrice = parsePrice(await getSetting(env, "stars_price"));
-    if (unitPrice === null) {
-      return send(env, chatId,
-        "قیمت استارز هنوز توسط مدیر تنظیم نشده است. لطفاً بعداً دوباره تلاش کنید.",
-        navigationKeyboard());
-    }
-    return send(env, chatId,
-      progressBar(1) + "\n\n⭐ بسته استارز را انتخاب کن؛ قیمت هر بسته روی دکمه نوشته شده است.",
-      starsPackageKeyboard(unitPrice));
+    return showStarsPackages(env, chatId, userId);
   }
 
   await setSession(env, userId, "quantity", product);
@@ -409,6 +400,25 @@ async function startPurchase(env, chatId, userId, product) {
     progressBar(1) + "\n\n🛒 خرید " + productTitle(product) +
     "\n\nچند تا می‌خوای؟ 🤔\n\nاز 0.25 تا 10000 (مضرب 0.25)\nمثلاً: 12.5",
     navigationKeyboard());
+}
+
+async function showStarsPackages(env, chatId, userId, notice) {
+  await setSession(env, userId, "stars_pack", "stars");
+  const unitPrice = parsePrice(await getSetting(env, "stars_price"));
+  if (unitPrice === null) {
+    return send(env, chatId,
+      "قیمت استارز هنوز توسط مدیر تنظیم نشده است. لطفاً بعداً دوباره تلاش کنید.",
+      navigationKeyboard());
+  }
+  const expiresAt = createQuoteExpiry();
+  await env.DB.prepare(
+    "UPDATE sessions SET quoted_amount=?,quote_expires_at=?,updated_at=CURRENT_TIMESTAMP WHERE user_id=?"
+  ).bind(String(unitPrice), expiresAt, String(userId)).run();
+  return send(env, chatId,
+    (notice ? notice + "\n\n" : "") +
+    progressBar(1) + "\n\n⭐ بسته استارز را انتخاب کن؛ قیمت روی دکمه‌ها برای 15 دقیقه قفل شده است." +
+    "\n⏳ اعتبار قیمت تا " + formatQuoteExpiry(expiresAt) + " است.",
+    starsPackageKeyboard(unitPrice));
 }
 
 async function getSetting(env, key) {
@@ -498,14 +508,23 @@ function createQuoteExpiry() {
   return new Date(Date.now() + 15 * 60 * 1000).toISOString();
 }
 
-async function saveQuoteAndShow(env, chatId, userId, product, quantityQuarters, recipient, notice) {
-  const unitPrice = parsePrice(await getSetting(env, product + "_price"));
+async function saveQuoteAndShow(env, chatId, userId, product, quantityQuarters, recipient, notice, lockedUnitPrice, lockedExpiresAt) {
+  const lockExpiry = new Date(lockedExpiresAt || "").getTime();
+  const lockIsValid = /^\d+$/.test(String(lockedUnitPrice || "")) &&
+    Number.isFinite(lockExpiry) && lockExpiry > Date.now();
+  let unitPrice = lockIsValid ? BigInt(String(lockedUnitPrice)) :
+    parsePrice(await getSetting(env, product + "_price"));
   if (unitPrice === null) {
     return send(env, chatId, "قیمت این محصول هنوز توسط مدیر تنظیم نشده است.", navigationKeyboard());
   }
 
+  let effectiveNotice = notice || "";
+  let expiresAt = lockIsValid ? lockedExpiresAt : createQuoteExpiry();
+  if (lockedUnitPrice && !lockIsValid) {
+    effectiveNotice = (effectiveNotice ? effectiveNotice + "\n\n" : "") +
+      "⏰ مهلت قیمت قبلی تمام شد؛ مبلغ با قیمت فعلی محاسبه شد.";
+  }
   const amount = String(calculateTotalToman(unitPrice, quantityQuarters));
-  const expiresAt = createQuoteExpiry();
   await env.DB.prepare(
     "INSERT INTO sessions(user_id,state,product,quantity,recipient,message_id,quoted_amount,quote_expires_at,updated_at) " +
     "VALUES(?,'confirm',?,?,?,NULL,?,?,CURRENT_TIMESTAMP) " +
@@ -514,7 +533,7 @@ async function saveQuoteAndShow(env, chatId, userId, product, quantityQuarters, 
     "updated_at=CURRENT_TIMESTAMP"
   ).bind(String(userId), product, quantityQuarters, recipient, amount, expiresAt).run();
 
-  const text = (notice ? notice + "\n\n" : "") +
+  const text = (effectiveNotice ? effectiveNotice + "\n\n" : "") +
     progressBar(3) + "\nمحصول: " + productTitle(product) +
     "\nتعداد: " + formatQuantity(quantityQuarters) +
     "\nگیرنده: " + recipient +
@@ -964,7 +983,9 @@ async function onMessage(message, env) {
         recipientKeyboard(session.product));
     }
     return saveQuoteAndShow(
-      env, chatId, userId, session.product, session.quantity, text
+      env, chatId, userId, session.product, session.quantity, text,
+      null, session.product === "stars" ? session.quoted_amount : null,
+      session.product === "stars" ? session.quote_expires_at : null
     );
   }
 
@@ -1061,8 +1082,13 @@ async function onCallback(query, env) {
     if (!session || session.state !== "stars_pack" || session.product !== "stars") {
       return send(env, chatId, "این انتخاب منقضی شده است. خرید استارز را دوباره شروع کنید.", menuKeyboard());
     }
+    if (!session.quote_expires_at || new Date(session.quote_expires_at).getTime() <= Date.now() ||
+        !/^\d+$/.test(String(session.quoted_amount || ""))) {
+      return showStarsPackages(env, chatId, userId,
+        "⏰ مهلت قیمت‌های قبلی تمام شد؛ قیمت‌های تازه را انتخاب کنید.");
+    }
     await env.DB.prepare(
-      "UPDATE sessions SET state='recipient',quantity=?,recipient=NULL,quoted_amount=NULL,quote_expires_at=NULL,updated_at=CURRENT_TIMESTAMP " +
+      "UPDATE sessions SET state='recipient',quantity=?,recipient=NULL,updated_at=CURRENT_TIMESTAMP " +
       "WHERE user_id=?"
     ).bind(count * 4, userId).run();
     return send(env, chatId,
@@ -1075,7 +1101,14 @@ async function onCallback(query, env) {
     if (!session || session.state !== "stars_pack") {
       return send(env, chatId, "این انتخاب منقضی شده است. خرید استارز را دوباره شروع کنید.", menuKeyboard());
     }
-    await setSession(env, userId, "quantity", "stars");
+    if (!session.quote_expires_at || new Date(session.quote_expires_at).getTime() <= Date.now() ||
+        !/^\d+$/.test(String(session.quoted_amount || ""))) {
+      return showStarsPackages(env, chatId, userId,
+        "⏰ مهلت قیمت‌های قبلی تمام شد؛ قیمت‌های تازه را انتخاب کنید.");
+    }
+    await env.DB.prepare(
+      "UPDATE sessions SET state='quantity',quantity=NULL,recipient=NULL,updated_at=CURRENT_TIMESTAMP WHERE user_id=?"
+    ).bind(userId).run();
     return send(env, chatId,
       progressBar(1) + "\nتعداد دلخواه استارز را به‌صورت عدد کامل بین 1 تا 10000 وارد کنید.",
       navigationKeyboard());
@@ -1089,7 +1122,7 @@ async function onCallback(query, env) {
     const selfId = String(userId);
     return saveQuoteAndShow(
       env, chatId, userId, "stars", session.quantity, selfId,
-      "👤 گیرنده، حساب تلگرام خودتان ثبت شد."
+      "👤 گیرنده، حساب تلگرام خودتان ثبت شد.", session.quoted_amount, session.quote_expires_at
     );
   }
 
