@@ -478,7 +478,10 @@ function progressBar(stage) {
   return "[" + "■".repeat(index + 1) + "□".repeat(4 - index) + "] " + (index + 1) + "/5 — " + stages[index];
 }
 function formatQuoteExpiry(expiresAt) {
-  const date = new Date(expiresAt);
+  const date = new Date(expiresAt || "");
+  if (!Number.isFinite(date.getTime())) {
+    return "در سفارش قدیمی ثبت نشده؛ پیش از پرداخت با پشتیبانی هماهنگ کنید";
+  }
   const formatted = new Intl.DateTimeFormat("en-GB", {
     timeZone: "Asia/Tehran",
     year: "numeric",
