@@ -785,6 +785,29 @@ async function onCallback(query, env) {
     return sendMyOrders(env, chatId, userId);
   }
 
+  if (data === "drop") {
+    return send(env, chatId,
+      "⚠️ فقط در صورتی سفارش را لغو کن که مبلغ آن را واریز نکرده‌ای. اگر پرداخت کرده‌ای، لغو نکن و رسید را ارسال کن.",
+      confirmCancelOrderKeyboard());
+  }
+
+  if (data === "drop:confirm") {
+    const pending = await env.DB.prepare(
+      "SELECT code FROM orders WHERE user_id=? AND status='awaiting_receipt' ORDER BY created_at DESC LIMIT 1"
+    ).bind(userId).first();
+    if (!pending) {
+      await clearSession(env, userId);
+      return send(env, chatId, "سفارش پرداخت‌نشده‌ای برای لغو وجود ندارد.", menuKeyboard());
+    }
+    const result = await env.DB.prepare(
+      "UPDATE orders SET status='cancelled' WHERE code=? AND user_id=? AND status='awaiting_receipt'"
+    ).bind(pending.code, userId).run();
+    await clearSession(env, userId);
+    return send(env, chatId,
+      result.meta && result.meta.changes === 1 ? "✅ سفارش لغو شد." : "لغو سفارش انجام نشد؛ دوباره بررسی کن.",
+      menuKeyboard());
+  }
+
   if (data === "buy:stars" || data === "buy:ton" || data === "buy:trx") {
     return startPurchase(env, chatId, userId, data.split(":")[1]);
   }
@@ -800,7 +823,7 @@ async function onCallback(query, env) {
         const paymentDetails = await getSetting(env, "payment_details");
         const response = await send(env, chatId,
           paymentInstructions(existingOrder.product, existingOrder.quantity_quarters, existingOrder.amount, paymentDetails),
-          menuKeyboard());
+          openOrderKeyboard());
         await clearSession(env, userId);
         return response;
       }
@@ -886,7 +909,7 @@ async function onCallback(query, env) {
 
     const response = await send(env, chatId,
       paymentInstructions(session.product, session.quantity, amount, paymentDetails),
-      menuKeyboard());
+      openOrderKeyboard());
     await clearSession(env, userId);
     return response;
   }
