@@ -171,41 +171,132 @@ function keyboard(rows) {
   return { inline_keyboard: rows };
 }
 
+function btn(text, data, style) {
+  const button = { text, callback_data: data };
+  if (style) button.style = style; // success = سبز، danger = قرمز
+  return button;
+}
+
 function menuKeyboard() {
   return keyboard([
-    [
-      { text: "خرید استارز ⭐", callback_data: "buy:stars" },
-      { text: "خرید TON", callback_data: "buy:ton" },
-      { text: "خرید ترون TRX", callback_data: "buy:trx" }
-    ],
-    [{ text: "لیست قیمت‌ها", callback_data: "prices" }],
-    [{ text: "پیگیری سفارش", callback_data: "track" }]
+    [btn("⭐ استارز می‌خوام", "buy:stars", "success")],
+    [btn("💎 خرید TON", "buy:ton", "success"), btn("⚡ خرید TRX", "buy:trx", "success")],
+    [btn("🔥 قیمت‌ها", "prices", "danger"), btn("📦 سفارش‌هام", "track", "danger")]
   ]);
 }
 
 function navigationKeyboard() {
   return keyboard([
-    [{ text: "بازگشت به منوی اصلی", callback_data: "menu" }],
-    [{ text: "لغو عملیات", callback_data: "cancel" }]
+    [btn("🏠 منوی اصلی", "menu", "success"), btn("✖️ بی‌خیال", "cancel", "danger")]
   ]);
 }
 
 function adminKeyboard() {
   return keyboard([
-    [{ text: "سفارش‌های در انتظار بررسی", callback_data: "admin:pending" }],
-    [{ text: "تنظیم قیمت‌ها و پرداخت", callback_data: "admin:settings" }],
-    [{ text: "منوی اصلی", callback_data: "menu" }]
+    [btn("🧾 رسیدهای منتظر بررسی", "admin:pending", "success")],
+    [btn("⚙️ قیمت‌ها و پرداخت", "admin:settings")],
+    [btn("🏠 منوی اصلی", "menu", "danger")]
   ]);
 }
 
+// نوار دکمه‌های ثابت پایین صفحه
+const BAR = {
+  "⭐ استارز": "buy:stars",
+  "💎 TON": "buy:ton",
+  "⚡ TRX": "buy:trx",
+  "🔥 قیمت‌ها": "prices",
+  "📦 سفارش‌هام": "track",
+  "🏠 منو": "menu"
+};
+
+function barKeyboard() {
+  const key = function (text, style) { return { text, style }; };
+  return {
+    keyboard: [
+      [key("⭐ استارز", "success"), key("💎 TON", "success"), key("⚡ TRX", "success")],
+      [key("🔥 قیمت‌ها", "danger"), key("📦 سفارش‌هام", "danger"), key("🏠 منو", "danger")]
+    ],
+    resize_keyboard: true,
+    is_persistent: true
+  };
+}
+
+// دکمه «منو» کنار کادر تایپ؛ خطای آن نباید ربات را متوقف کند
+async function setupBotMenu(env, chatId) {
+  try {
+    await telegram(env, "setMyCommands", {
+      commands: [
+        { command: "start", description: "🚀 شروع" },
+        { command: "menu", description: "🏠 منوی اصلی" },
+        { command: "prices", description: "🔥 لیست قیمت‌ها" },
+        { command: "orders", description: "📦 سفارش‌های من" },
+        { command: "cancel", description: "✖️ لغو" }
+      ]
+    });
+    await telegram(env, "setChatMenuButton", { chat_id: chatId, menu_button: { type: "commands" } });
+  } catch (error) {
+    console.error("Could not set up bot menu");
+  }
+}
+
+async function showWelcome(env, chatId, name) {
+  await setupBotMenu(env, chatId);
+  const greeting = "سلام " + (name || "رفیق") +
+    " 👋✨\n\nخوش اومدی! دکمه‌های پایین همیشه دم دستته 👇";
+  // First show the persistent bottom keyboard, then update this same message
+  // with the inline menu so the chat does not accumulate duplicate UI messages.
+  await send(env, chatId, greeting, barKeyboard());
+  return showMenu(env, chatId, greeting);
+}
+
 async function showMenu(env, chatId, greeting) {
-  return send(
-    env,
-    chatId,
-    (greeting ? "به فروشگاه خوش آمدید.\n" : "") +
-      "از منوی زیر یکی از گزینه‌ها را انتخاب کنید:",
-    menuKeyboard()
-  );
+  return send(env, chatId,
+    (greeting ? greeting + "\n\n" : "") +
+    "🛍 خب، چی بزنیم؟\n\n" +
+    "⭐ استارز\n\n" +
+    "💎 TON\n\n" +
+    "⚡ ترون TRX\n\n" +
+    "یکی رو انتخاب کن 👇",
+    menuKeyboard());
+}
+
+function money(value) {
+  const [whole, fraction] = String(value).split(".");
+  return whole.replace(/\B(?=(\d{3})+(?!\d))/g, "٬") + (fraction ? "." + fraction : "");
+}
+
+async function showPrices(env, chatId) {
+  const items = [
+    { key: "stars", title: "⭐ استارز تلگرام", unit: "استارز", packs: [50, 100, 500, 1000] },
+    { key: "ton", title: "💎 تون کوین (TON)", unit: "TON", packs: [1, 5, 10] },
+    { key: "trx", title: "⚡ ترون (TRX)", unit: "TRX", packs: [10, 50, 100] }
+  ];
+  const sections = [];
+  for (const item of items) {
+    const price = parsePrice(await getSetting(env, item.key + "_price"));
+    if (price === null) {
+      sections.push(item.title + "\n⏳ به‌زودی…");
+      continue;
+    }
+    const packs = item.packs.map(function (count) {
+      return "▫️ " + count + " " + item.unit + "  ←  " +
+        money(calculateTotalToman(price, count * 4)) + " تومان";
+    });
+    sections.push(item.title + "\nهر واحد: " + money(formatAmount(price)) + " تومان\n\n" + packs.join("\n"));
+  }
+  return send(env, chatId,
+    "🔥 لیست قیمت امروز 🔥\n\n" + sections.join("\n\n➖➖➖➖➖\n\n") +
+    "\n\n💡 مقدار دلخواه هم میشه: از 0.25 تا 10000 (مضرب 0.25)\n" +
+    "🧾 بعد از واریز، رسید رو بفرست تا بررسی بشه.",
+    menuKeyboard());
+}
+
+async function startPurchase(env, chatId, userId, product) {
+  await setSession(env, userId, "quantity", product);
+  return send(env, chatId,
+    progressBar(1) + "\n\n🛒 خرید " + productTitle(product) +
+    "\n\nچند تا می‌خوای؟ 🤔\n\nاز 0.25 تا 10000 (مضرب 0.25)\nمثلاً: 12.5",
+    navigationKeyboard());
 }
 
 async function getSetting(env, key) {
@@ -337,9 +428,9 @@ async function sendMyOrders(env, chatId, userId) {
   }
   const lines = orders.map(function (order) {
     return productTitle(order.product) + " × " + formatQuantity(order.quantity_quarters) +
-      " — " + order.amount + " تومان — " + statusTitle(order.status);
+      "\n💰 " + money(order.amount) + " تومان\n📍 " + statusTitle(order.status);
   });
-  return send(env, chatId, "آخرین سفارش‌های شما:\n" + lines.join("\n"), menuKeyboard());
+  return send(env, chatId, "📦 آخرین سفارش‌هات:\n\n" + lines.join("\n\n"), menuKeyboard());
 }
 
 async function sendOrderStatus(env, chatId, userId, code) {
@@ -402,8 +493,8 @@ async function handlePhoto(message, env, userId) {
         photo: photo.file_id,
         caption: "رسید واریزی — کد اختصاصی سفارش: " + order.code + "\nمشتری: " + userId + "\nکد فقط برای مدیران است؛ پیش از تحویل ارز تطبیق دهید.",
         reply_markup: keyboard([[
-          { text: "تأیید پرداخت", callback_data: "approve:" + order.code },
-          { text: "رد پرداخت", callback_data: "reject:" + order.code }
+          { text: "تأیید پرداخت", callback_data: "approve:" + order.code, style: "success" },
+          { text: "رد پرداخت", callback_data: "reject:" + order.code, style: "danger" }
         ]])
       });
       deliveredToAdmin = true;
@@ -427,14 +518,24 @@ async function onMessage(message, env) {
   const command = parseCommand(text);
 
   // Commands are handled before session states so users can always escape a flow.
-  if (command === "/start" || command === "/menu") {
+  const action = Object.prototype.hasOwnProperty.call(BAR, message.text || "") ? BAR[message.text] : null;
+  if (command === "/start") {
     await clearSession(env, userId);
-    return showMenu(env, chatId, command === "/start");
+    return showWelcome(env, chatId, message.from.first_name);
   }
-  if (command === "/cancel") {
+  if (command === "/menu" || command === "/cancel" || action === "menu") {
     await clearSession(env, userId);
-    return showMenu(env, chatId, false);
+    return showMenu(env, chatId);
   }
+  if (command === "/prices" || action === "prices") {
+    await clearSession(env, userId);
+    return showPrices(env, chatId);
+  }
+  if (action === "track") {
+    await clearSession(env, userId);
+    return sendMyOrders(env, chatId, userId);
+  }
+  if (action) return startPurchase(env, chatId, userId, action.split(":")[1]);
   if (command === "/track") {
     await clearSession(env, userId);
     return sendMyOrders(env, chatId, userId);
@@ -569,9 +670,9 @@ async function onMessage(message, env) {
       "\nمبلغ نهایی: " + previewAmount + " تومان" +
       "\nبرای ثبت سفارش، تأیید را بزنید.",
       keyboard([
-        [{ text: "تأیید و ثبت سفارش", callback_data: "confirm" }],
-        [{ text: "بازگشت به منو", callback_data: "menu" }],
-        [{ text: "لغو سفارش", callback_data: "cancel" }]
+        [{ text: "تأیید و ثبت سفارش", callback_data: "confirm", style: "success" }],
+        [{ text: "بازگشت به منو", callback_data: "menu", style: "danger" }],
+        [{ text: "لغو سفارش", callback_data: "cancel", style: "danger" }]
       ]));
   }
 
@@ -579,8 +680,8 @@ async function onMessage(message, env) {
     return send(env, chatId,
       "برای ثبت سفارش از دکمه «تأیید و ثبت سفارش» استفاده کنید؛ یا به منو برگردید.",
       keyboard([
-        [{ text: "تأیید و ثبت سفارش", callback_data: "confirm" }],
-        [{ text: "بازگشت به منو", callback_data: "menu" }]
+        [{ text: "تأیید و ثبت سفارش", callback_data: "confirm", style: "success" }],
+        [{ text: "بازگشت به منو", callback_data: "menu", style: "danger" }]
       ]));
   }
 
@@ -613,18 +714,17 @@ async function onCallback(query, env) {
   }
 
   if (data === "prices") {
-    const [stars, ton, trx] = await Promise.all([getSetting(env, "stars_price"), getSetting(env, "ton_price"), getSetting(env, "trx_price")]);
-    return send(env, chatId, "لیست قیمت فعلی (تومان):\n⭐ استارز: " + (stars || "تنظیم نشده") + "\nTON: " + (ton || "تنظیم نشده") + "\nTRX: " + (trx || "تنظیم نشده"), menuKeyboard());
+    return showPrices(env, chatId);
   }
 
   if (data === "menu") {
     await clearSession(env, userId);
-    return showMenu(env, chatId, false);
+    return showMenu(env, chatId);
   }
 
   if (data === "cancel") {
     await clearSession(env, userId);
-    return showMenu(env, chatId, false);
+    return showMenu(env, chatId);
   }
 
   if (data === "track") {
@@ -633,11 +733,7 @@ async function onCallback(query, env) {
   }
 
   if (data === "buy:stars" || data === "buy:ton" || data === "buy:trx") {
-    const product = data.split(":")[1];
-    await setSession(env, userId, "quantity", product);
-    return send(env, chatId,
-      progressBar(1) + "\nخرید " + productTitle(product) + "\nتعداد را از 0.25 تا 10000 وارد کنید (مضرب 0.25). مثال: 0.25 یا 12.5",
-      navigationKeyboard());
+    return startPurchase(env, chatId, userId, data.split(":")[1]);
   }
 
   if (data === "confirm") {
@@ -747,11 +843,11 @@ async function onCallback(query, env) {
     return send(env, chatId,
       "بخش تنظیمات:\nقیمت هر واحد و اطلاعات پرداخت را انتخاب کنید.",
       keyboard([
-        [{ text: "قیمت استارز", callback_data: "admin:setstars" }],
-        [{ text: "قیمت TON", callback_data: "admin:setton" }],
-        [{ text: "قیمت ترون TRX", callback_data: "admin:settrx" }],
-        [{ text: "اطلاعات پرداخت", callback_data: "admin:setpayment" }],
-        [{ text: "بازگشت به پنل مدیریت", callback_data: "admin:home" }]
+        [{ text: "قیمت استارز", callback_data: "admin:setstars", style: "success" }],
+        [{ text: "قیمت TON", callback_data: "admin:setton", style: "success" }],
+        [{ text: "قیمت ترون TRX", callback_data: "admin:settrx", style: "success" }],
+        [{ text: "اطلاعات پرداخت", callback_data: "admin:setpayment", style: "success" }],
+        [{ text: "بازگشت به پنل مدیریت", callback_data: "admin:home", style: "danger" }]
       ]));
   }
 
@@ -799,8 +895,8 @@ async function onCallback(query, env) {
         "تعداد: " + formatQuantity(order.quantity_quarters) + "\n" +
         "مبلغ: " + order.amount + " تومان\nمشتری: " + order.user_id;
       const replyMarkup = keyboard([[
-        { text: "تأیید پرداخت", callback_data: "approve:" + order.code },
-        { text: "رد پرداخت", callback_data: "reject:" + order.code }
+        { text: "تأیید پرداخت", callback_data: "approve:" + order.code, style: "success" },
+        { text: "رد پرداخت", callback_data: "reject:" + order.code, style: "danger" }
       ]]);
       if (order.receipt_file_id) {
         try {
