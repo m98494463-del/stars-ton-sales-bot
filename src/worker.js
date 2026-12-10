@@ -12,6 +12,7 @@ export default {
             await env.DB.prepare("SELECT message_id,quoted_amount FROM sessions LIMIT 0").all();
             await env.DB.prepare("SELECT quantity_quarters FROM orders LIMIT 0").all();
             await env.DB.prepare("SELECT user_id,message_id FROM ui_messages LIMIT 0").all();
+            await env.DB.prepare("SELECT update_id FROM processed_updates LIMIT 0").all();
             schemaReady = true;
           } catch (error) {
             console.error("D1 schema check failed");
@@ -92,6 +93,9 @@ export default {
       return new Response("ok");
     } catch (error) {
       console.error("Update processing failed:", error && error.message ? error.message : "unknown error");
+      if (/bot was blocked|user is deactivated|chat not found/i.test(String(error && error.message))) {
+        return new Response("ok");
+      }
       if (updateClaimed && updateId !== null) {
         try {
           await env.DB.prepare("DELETE FROM processed_updates WHERE update_id=?").bind(updateId).run();
@@ -219,6 +223,25 @@ function barKeyboard() {
     resize_keyboard: true,
     is_persistent: true
   };
+}
+
+async function forgetActiveMessage(env, chatId) {
+  await env.DB.prepare("DELETE FROM ui_messages WHERE user_id=?")
+    .bind(String(chatId)).run();
+}
+
+function openOrderKeyboard() {
+  return keyboard([
+    [btn("🗑 لغو سفارش پرداخت‌نشده", "drop", "danger")],
+    [btn("🏠 منوی اصلی", "menu", "success")]
+  ]);
+}
+
+function confirmCancelOrderKeyboard() {
+  return keyboard([
+    [btn("بله، سفارش پرداخت‌نشده را لغو کن", "drop:confirm", "danger")],
+    [btn("نه، برگشت", "menu", "success")]
+  ]);
 }
 
 // دکمه «منو» کنار کادر تایپ؛ خطای آن نباید ربات را متوقف کند
